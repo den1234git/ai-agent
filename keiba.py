@@ -37,12 +37,15 @@ PLACE_CODES = {
     "阪神": "09", "小倉": "10",
 }
 
+# 2026-11-14: [競]巌(deepseek-r1:32b) は回答が空で返ることが多い（新台帳 1/5、旧台帳 4/80）ので一旦外した。
+# 戻すときは下の行のコメントを外すだけ。
 DEFAULT_MEMBERS = [
-    {"kote": "[競]巌",   "model": "deepseek-r1:32b"},
+    # {"kote": "[競]巌",   "model": "deepseek-r1:32b"},
     {"kote": "[競]理明", "model": "gemma3:4b"},
     {"kote": "[競]否問", "model": "gemma3:4b"},
     {"kote": "[競]夕凪", "model": "gemma3:4b"},
-    {"kote": "[競]神楽", "model": "gemma3:4b"},
+    # 2026-11-14: [競]神楽 も一旦外した（競馬のみ。地震側の [震]神楽 は別定義でそのまま）。戻すときはコメントを外すだけ。
+    # {"kote": "[競]神楽", "model": "gemma3:4b"},
     {"kote": "[競]銀風", "model": "gemma3:4b"},
 ]
 
@@ -69,6 +72,56 @@ _SYSTEM_KEIBA = """\
 def _remove_spaces(text: str) -> str:
     """縦書きの各文字間のスペースを除去し、ｌ→ーに変換"""
     return text.replace(' ', '').replace('\u3000', '').replace('ｌ', 'ー').strip()
+
+
+# jiro8 のページは index.php?code=YYPPKKDDRR（年・場・回・日目・レース）で指定する。
+# place= / kaisai= / race= は無視され、どれを渡してもトップの1レースが返る。
+_JIRO8_SCHED_TTL = 600   # 秒。日程表は週1回程度しか変わらないが、常駐プロセスで古くならないよう短めに持つ
+_jiro8_sched_cache: dict[tuple[str, str], tuple[float, dict[str, tuple[int, int]]]] = {}
+
+
+def _jiro8_schedule(place: str, year: str) -> dict[str, tuple[int, int]]:
+    """
+    jiro8 の開催日程表（場ごと・年ごと）を {"11/15": (回, 日目)} で返す。取れなければ空。
+
+    place: 場所コード "08"   year: "2026"
+    """
+    key = (place, year)
+    hit = _jiro8_sched_cache.get(key)
+    if hit and time.time() - hit[0] < _JIRO8_SCHED_TTL:
+        return hit[1]
+
+    table: dict[str, tuple[int, int]] = {}
+    try:
+        # KKDD=9999 は「その場のその年の直近開催日」を返すショートカット
+        r = requests.get(
+            f"https://jiro8.sakura.ne.jp/index.php?code={year[2:]}{place}999911",
+            timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+        r.encoding = "cp932"
+        # 日程表: ['5回2日', '11/8', ''] のような 3列行
+        for row in BeautifulSoup(r.text, "html.parser").find_all("tr"):
+            tds = row.find_all("td")
+            if len(tds) != 3:
+                continue
+            m = re.match(r"(\d+)回(\d+)日", tds[0].get_text(strip=True))
+            date_txt = tds[1].get_text(strip=True)   # "11/8"
+            if m and re.fullmatch(r"\d+/\d+", date_txt):
+                table.setdefault(date_txt, (int(m.group(1)), int(m.group(2))))
+    except Exception:
+        return {}
+    if table:
+        _jiro8_sched_cache[key] = (time.time(), table)
+    return table
+
+
+def _jiro8_code(place: str, kaisai: str, race: str) -> str | None:
+    """場所コード・開催日(YYYYMMDD)・レース番号 → jiro8 の code。その日に開催が無ければ None。"""
+    if len(kaisai) != 8 or not kaisai.isdigit() or not str(race).strip().isdigit():
+        return None
+    kd = _jiro8_schedule(place, kaisai[:4]).get(f"{int(kaisai[4:6])}/{int(kaisai[6:8])}")
+    if not kd:
+        return None
+    return f"{kaisai[2:4]}{place}{kd[0]:02d}{kd[1]:02d}{int(race):02d}"
 
 
 def fetch_race_data(place: str, kaisai: str, race: str) -> dict:
@@ -111,10 +164,13 @@ def fetch_race_data(place: str, kaisai: str, race: str) -> dict:
     if place in PLACE_CODES:
         place = PLACE_CODES[place]
 
-    url = f"https://jiro8.sakura.ne.jp/index.php?place={place}&kaisai={kaisai}&race={race}"
+    code = _jiro8_code(place, kaisai, race)
+    if not code:
+        return {"ok": False, "error": f"開催なし（jiro8の日程表に {kaisai} がありません）"}
+    url = f"https://jiro8.sakura.ne.jp/index.php?code={code}"
     try:
         r = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
-        r.encoding = r.apparent_encoding or "cp932"
+        r.encoding = "cp932"  # jiro8 は cp932（Shift-JIS + 丸付き数字等 NEC拡張含む）
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -235,10 +291,16 @@ def fetch_race_data(place: str, kaisai: str, race: str) -> dict:
 
     wakubanlist = row_to_values(wakuban_row) if wakuban_row else [""] * n_horses
     sex_age_list = row_to_values(sex_age_row) if sex_age_row else [""] * n_horses
-    weight_list = row_to_values(weight_row) if weight_row else [""] * n_horses
+    # 斤量は減量騎手だと "▲57" "△58" "☆53" のように印が付くので、数字だけ残す
+    weight_list = ([re.sub(r"[^\d.]", "", w) for w in row_to_values(weight_row)]
+                   if weight_row else [""] * n_horses)
     jockey_list = row_to_values(jockey_row) if jockey_row else [""] * n_horses
     trainer_list = row_to_values(trainer_row) if trainer_row else [""] * n_horses
-    finish_list = row_to_values(finish_row) if finish_row else [""] * n_horses
+    # 着順行は レース前="着" / レース後="11着"。数字だけ残す（レース前は空になる）。
+    # c40（タイム）セルの丸数字は「前走」の着順なので、今回の着順の補完には使わない。
+    finish_list = ([re.sub(r"\D", "", f) for f in row_to_values(finish_row)]
+                   if finish_row else [""] * n_horses)
+
     pace_list = row_to_values(pace_row) if pace_row else []
     agari_list = row_to_values(agari_row) if agari_row else []
     speed_list = row_to_values(speed_row) if speed_row else []
@@ -298,6 +360,13 @@ def fetch_race_data(place: str, kaisai: str, race: str) -> dict:
     # jiro8 は右→左（馬番17→1）で並んでいるので逆順にする
     horses.reverse()
 
+    # jiro8 は存在しない code でもエラーにせず近いページを返すので、頼んだ日・場のページか確かめる
+    want_date = f"{kaisai[:4]}-{kaisai[4:6]}-{kaisai[6:8]}"
+    want_venue = {v: k for k, v in PLACE_CODES.items()}.get(place, "")
+    if date_str != want_date or (venue in PLACE_CODES and want_venue and venue != want_venue):
+        return {"ok": False, "source_url": url,
+                "error": f"指定と違うページが返りました（{venue or '場不明'} {date_str or '日付不明'}）"}
+
     return {
         "ok":        True,
         "race_name": race_name,
@@ -315,6 +384,80 @@ def fetch_race_data(place: str, kaisai: str, race: str) -> dict:
 
 
 # ── 追加ソース取得 ──────────────────────────────────────────────
+
+def _kaisai_date_to_netkeiba_id(place: str, kaisai_date: str, race: str) -> str | None:
+    """
+    jiro8 の place/kaisai_date/race から netkeiba の 12桁 race_id を返す。
+
+    jiro8 スケジュール表から日付 → (回, 日) を解析し、
+    code = YY + PP + KK + DD + RR (各2桁) → "20" + code の形式で返す。
+
+    kaisai_date: "YYYYMMDD" 形式
+    race: "11" などレース番号（先頭0埋め2桁）
+    """
+    if len(kaisai_date) != 8 or not kaisai_date.isdigit():
+        return None
+    year = kaisai_date[:4]
+    month_day = f"{int(kaisai_date[4:6])}/{int(kaisai_date[6:8])}"
+    year_short = year[2:]  # "26"
+
+    try:
+        place_code = f"{int(PLACE_CODES.get(place, place)):02d}"
+    except ValueError:
+        return None
+    kd = _jiro8_schedule(place_code, year).get(month_day)   # その場の日程表から (回, 日目)
+    if not kd:
+        return None
+    kai, day = kd
+    race_no = int(race.lstrip("0") or "0")
+    code = f"{year_short}{place_code}{kai:02d}{day:02d}{race_no:02d}"
+    return "20" + code
+
+
+def _fetch_netkeiba_result(netkeiba_race_id: str) -> dict:
+    """
+    netkeiba.com レース結果ページから着順を取得。
+    netkeiba_race_id: "202605050211" 形式 (12桁)
+
+    戻り値:
+      {
+        "ok": True,
+        "finish_map": {"1": "馬名", "2": "馬名", ...},  # 着順 → 馬名
+        "umaban_map": {"1": 馬番int, "2": 馬番int, ...},  # 着順 → 馬番
+      }
+    """
+    url = f"https://race.netkeiba.com/race/result.html?race_id={netkeiba_race_id}"
+    try:
+        r = requests.get(url, timeout=15,
+                         headers={"User-Agent": "Mozilla/5.0",
+                                  "Referer": "https://race.netkeiba.com/"})
+        r.encoding = "utf-8"
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+    soup = BeautifulSoup(r.text, "html.parser")
+    finish_map: dict[str, str] = {}
+    umaban_map: dict[str, int] = {}
+
+    for tr in soup.find_all("tr"):
+        tds = tr.find_all("td")
+        if len(tds) < 4:
+            continue
+        rank_str = tds[0].get_text(strip=True)
+        if not rank_str.isdigit():
+            continue
+        # netkeiba result row: [着順, 枠番, 馬番, 馬名, ...]
+        umaban_str = tds[2].get_text(strip=True)
+        name = tds[3].get_text(strip=True)
+        if name and umaban_str.isdigit():
+            finish_map[rank_str] = name
+            umaban_map[rank_str] = int(umaban_str)
+
+    if not finish_map:
+        return {"ok": False, "error": "着順データなし（netkeiba）"}
+
+    return {"ok": True, "finish_map": finish_map, "umaban_map": umaban_map}
+
 
 def _fetch_netkeiba_shutuba(race_id: str) -> dict:
     """
@@ -771,7 +914,7 @@ def _build_race_summary(race: dict) -> str:
         pm_str = f" [{','.join(pm)}]" if pm else ""
         lines.append(
             f"{h['umaban']:>2}番 {mark} {h['name']:<10} {h['jockey']:<10} "
-            f"{h.get('weight',''):<4} {si:>8}  {odds:>7}{bw}{jw_str}{tw_str}{pm_str}"
+            f"{h.get('weight') or '':<4} {si:>8}  {odds:>7}{bw}{jw_str}{tw_str}{pm_str}"
         )
 
     if expert_map:
@@ -819,6 +962,13 @@ def _rate_sources(race_data: dict) -> dict:
 
 # ── 村人への問い合わせ ──────────────────────────────────────────
 
+try:
+    from kagura_memory import wake_block as _kagura_block   # 神楽の記録を頭に入れる(無ければ何もしない)
+except Exception:
+    def _kagura_block(kote):
+        return ""
+
+
 def _ask_one_keiba(member: dict, race_summary: str, timeout: float = 90.0,
                    n_horses: int = 18) -> dict:
     """1モデルに競馬予想を依頼。{kote, picks: [{umaban, prob, reason}], ok} を返す。"""
@@ -829,6 +979,7 @@ def _ask_one_keiba(member: dict, race_summary: str, timeout: float = 90.0,
     prefix = "馬番1: "
     completion_prompt = (
         f"{_SYSTEM_KEIBA}\n\n"
+        f"{_kagura_block(kote)}"
         f"{race_summary}\n\n"
         f"{prefix}"
     )
@@ -1124,12 +1275,11 @@ def fetch_today_schedule(date_str: str | None = None) -> list[dict]:
             m = re.search(r"code=(\d{10})", href)
             if not m:
                 continue
-            code = m.group(1)
+            code = m.group(1)   # YYPPKKDDRR
             yy = code[0:2]
-            pp = code[4:6]
-            dd = code[6:8]
-            # 今年・9999以外（9999は年別ショートカット）
-            if yy == year_suffix and dd != "99":
+            pp = code[2:4]
+            # 今年・9999以外（KKDD=9999は年別ショートカット）
+            if yy == year_suffix and code[4:8] != "9999":
                 active_places.add(pp)
     except Exception as e:
         print(f"[keiba] jiro8トップページ取得失敗: {e} → 全開催場を探索します")
@@ -1144,6 +1294,9 @@ def fetch_today_schedule(date_str: str | None = None) -> list[dict]:
                 active_places.add(pcode)
                 print(f"[keiba]   {pname}({pcode}) 開催確認")
             time.sleep(0.3)
+
+    # トップページのリンクは「今週の開催場」なので、日程表に対象日がある場だけ残す
+    active_places = {p for p in active_places if _jiro8_code(p, date_str, "11")}
 
     reverse_codes = {v: k for k, v in PLACE_CODES.items()}
     schedule = [
@@ -1306,39 +1459,41 @@ def resolve_past(limit: int = 50) -> dict:
         eid    = entry.get("id", "?")
         print(f"[keiba] resolve: {eid} {place} {kaisai} {race}R", flush=True)
 
-        race_data = fetch_race_data(place, kaisai, race)
-        time.sleep(0.5)
+        # kaisai 日付 → netkeiba race_id を取得（12桁）
+        # 既存エントリに正しいIDがあればそれを使う（12桁 & 先頭が kaisai年）
+        stored_id = entry.get("netkeiba_race_id", "")
+        year_prefix = kaisai[:4] if len(kaisai) >= 4 else ""
+        if stored_id and len(stored_id) == 12 and stored_id.startswith(year_prefix):
+            netkeiba_id: str | None = stored_id
+        else:
+            netkeiba_id = _kaisai_date_to_netkeiba_id(place, kaisai, race)
+            if netkeiba_id:
+                entry["netkeiba_race_id"] = netkeiba_id
+            time.sleep(0.5)
 
-        if not race_data.get("ok"):
+        if netkeiba_id:
+            result_data = _fetch_netkeiba_result(netkeiba_id)
+            time.sleep(0.5)
+        else:
+            result_data = {"ok": False, "error": "netkeiba_id 取得失敗"}
+
+        if not result_data.get("ok"):
             n_missing += 1
             resolved_summary.append({"id": eid, "ok": False,
-                                     "error": race_data.get("error", "取得失敗")})
+                                     "error": result_data.get("error", "着順取得失敗")})
             continue
 
-        # 着順を持つ馬を抽出（1〜3着）
-        name_map = {h["umaban"]: h["name"] for h in race_data["horses"]}
-        finish_map: dict[str, str] = {}  # finish文字列 → 馬名
-        for h in race_data["horses"]:
-            f = str(h.get("finish", "")).strip()
-            if f and re.match(r"^\d+$", f):
-                finish_map[f] = h["name"]
-
-        if not finish_map:
-            # まだ着順が出ていない（レース前 or データ未更新）
-            n_missing += 1
-            resolved_summary.append({"id": eid, "ok": False, "error": "着順データなし"})
-            continue
+        finish_map: dict[str, str] = result_data["finish_map"]
+        umaban_result: dict[str, int] = result_data.get("umaban_map", {})
 
         top3_names: dict[str, str] = {}  # "1" → 馬名
         top3_umabans: list[int] = []
         for rank in range(1, 4):
             name = finish_map.get(str(rank), "")
             top3_names[str(rank)] = name
-            # 馬番を逆引き
-            for h in race_data["horses"]:
-                if h["name"] == name:
-                    top3_umabans.append(h["umaban"])
-                    break
+            ub = umaban_result.get(str(rank))
+            if ub:
+                top3_umabans.append(ub)
 
         # 予想 combo.trio と実績 top3 の一致チェック
         predicted_trio: list[int] = entry.get("combo", {}).get("trio", [])
