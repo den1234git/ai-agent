@@ -107,6 +107,22 @@ def test_game():
     r = tg.take_turn("神楽", lambda res, p: seen.append(p) or "ヒント: 遠回りせず、近づく出口へ")
     assert r["strong"] and r["posted"] and "宝に近づく出口" in seen[-1] and "強いヒント" in seen[-1]
 
+    # 長い停滞のひと押しは、どの部屋にいても同じ文。方角・部屋名・近道は入らない
+    pushes = set()
+    for pos in s["rooms"]:
+        st = tg.load()
+        st.update(pos=pos, since_progress=tg.PUSH_N, turn="guide")
+        tg.save(st)
+        before = len(plaza.dig())
+        assert tg.take_turn("神楽", says("ヒント: なし"))["pushed"]
+        pushes |= {p["text"] for p in plaza.dig()[before:] if "ひと押し" in p["text"]}
+    assert len(pushes) == 1
+    push = pushes.pop()
+    assert not any(w in push for w in list(s["rooms"]) + tg._DIR_WORDS + ["近道", "出口"])
+    st = tg.load()
+    st.update(pos=tg.START, since_progress=tg.STALL_N, turn="explorer")
+    tg.save(st)
+
     # 宝まで歩く（試験なので状態を覗いて最短で進む）。途中の広場に宝の場所は出ない
     for _ in range(30):
         st = tg.load()

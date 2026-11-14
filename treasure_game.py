@@ -21,7 +21,8 @@ treasure_game.py — 広場のペア遊び「宝探し」：非同期ターン�
   - ふだん（遠いヒント）: 方角（北・南・東・西）を言えない。
   - 探索者が STALL_N 手つづけて宝に近づけなかったら、強いヒント解禁: 方角を言ってよい。
   - どの段階でも、宝の部屋の名前が入ったヒントは弾く。
-  - PUSH_N 手つづけて近づけなかったら、案内役のヒントに加えて進行役（コード）が決まった形の一言を足す（部屋名は出さない）。
+  - PUSH_N 手つづけて近づけなかったら、案内役のヒントに加えて進行役（コード）が一言足す。
+    どの部屋にいても同じ文で、「調べる」「取る」という手があることの思い出しだけ。位置・方角・部屋名・近道は出さない。
 
 使い方:
   python treasure_game.py new <案内役> <探索者> [部屋数6-8] [seed]   新しい遊びを始める（最初の宝はエンジンが隠す）
@@ -48,8 +49,9 @@ HISTORY_PATH = GAME_DIR / "treasure_history.jsonl"
 
 ROOMS_MIN, ROOMS_MAX = 6, 8
 STALL_N = 3          # この手数つづけて宝に近づけなかったら、強いヒント解禁
-PUSH_N = 6           # この手数つづけて近づけなかったら、進行役（コード）が決まった形の一言を足す（詰み防止の最終段）
-HIDE_TRIES = 3      # 隠す番でこの回数つづけて決まらなければ、エンジンが代わりに隠す
+PUSH_N = 6           # この手数つづけて近づけなかったら、進行役（コード）が位置に依らない一言を足す
+PUSH_TEXT = "（進行役のひと押し）{explorer}、近くのものを調べてみたら？　部屋は「調べる」ことができて、見つけたものは「取る」ことができるよ。"
+HIDE_TRIES = 3     # 隠す番でこの回数つづけて決まらなければ、エンジンが代わりに隠す
 HINT_MAX = 200       # ヒント・手がかり・一言の長さの上限（文字）
 
 START = "玄関"
@@ -391,12 +393,10 @@ def _guide_turn(state: dict, r: dict, ask) -> dict:
         prompt += _RETRY.format(why=why)
     if not res["posted"]:
         _say(state, f"{r['name']}は、今回はヒントを置かなかった。")
-    if state["since_progress"] >= PUSH_N:           # 強いヒントでも進まないとき、進行役が決まった形の一言を足す
-        dist = bfs(state["rooms"], state["treasure"])
-        here = state["pos"]
-        near = [d for d, room in state["rooms"][here]["exits"].items() if dist[room] < dist[here]]
-        _say(state, f"（進行役のひと押し）{ex}、" + (f"いまいる部屋からは {near[0]} の出口が近道。" if near else
-                                              "いまいる部屋をよく見て。「調べる」、そして「取る」。"))
+    if state["since_progress"] >= PUSH_N:
+        # 長く進まないとき、進行役が一言足す。どの部屋にいても同じ文で、位置・方角・部屋名・近道は一切入れない
+        # （「調べる」「取る」という手があることの思い出しだけ）。
+        _say(state, PUSH_TEXT.format(explorer=ex))
         res["pushed"] = True
     state["turn"] = "explorer"
     save(state)
