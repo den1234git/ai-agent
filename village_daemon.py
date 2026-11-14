@@ -3,6 +3,7 @@ village_daemon.py — Windowsサービスとして常駐するスケジューラ
 
 毎日 02:30 → yosouya_jobs.py keiba_guild today（外部予想サイトの記録と、競馬ギルドの合議予想。25分で切り上げ）
 毎日 03:00 → honeypot_sync.py（ハニーポットログをローカルに同期）
+毎日 03:00 / 03:05 / 03:10 → free_memo.py turn（神楽・理明・愛慧の自由メモ。神楽は観察日記の直前）
 毎日 03:00 / 03:20 / 03:40 → kagura_nightly.py（神楽・錬閃・文爺の観察日記）
 毎日 04:00 → yosouya_jobs.py keiba_predict today（当日ぶんの競馬を予想。開催が無ければ何もしない）
 毎日 05:00 → yosouya_jobs.py precursor（前震モニタリング）
@@ -53,8 +54,16 @@ SCHEDULE = [
     {"hour":  2, "minute": 30, "script": YOSOUYA_JOBS, "args": ["keiba_guild", "today"], "key": "keiba_guild",
      "timeout": 50 * 60},
     {"hour":  3, "minute":  0, "script": "honeypot_sync.py",    "key": "hp_sync"},
+    # 自由メモ：その住人の番の最初に、自分のメモ帳だけを開いて読み書きする（1回1分ほど。書かなくてもよい）。
+    # 神楽は観察日記の直前。理明・愛慧は夜間枠が無いので、ここに短い枠を作る。失敗しても rc=0 で後ろを止めない。
+    {"hour":  3, "minute":  0, "script": "free_memo.py", "args": ["turn", "神楽"], "key": "free_memo_kagura",
+     "timeout": 120},
     {"hour":  3, "minute":  0, "script": r"F:\kagura\kagura_nightly.py", "abs": True, "key": "kagura_nightly",
-     "timeout": 3600},   # 神楽の観察日記(8B)。同時刻のhp_syncの後ろに並ぶ
+     "timeout": 3600},   # 神楽の観察日記(8B)。同時刻のhp_sync・自由メモの後ろに並ぶ
+    {"hour":  3, "minute":  5, "script": "free_memo.py", "args": ["turn", "理明"], "key": "free_memo_rimei",
+     "timeout": 120},
+    {"hour":  3, "minute": 10, "script": "free_memo.py", "args": ["turn", "愛慧"], "key": "free_memo_aie",
+     "timeout": 120},
     {"hour":  3, "minute": 20, "script": r"F:\kagura\kagura_nightly.py", "abs": True, "args": ["qwen25-coder-14b"],
      "key": "kagura_nightly_rensen", "timeout": 3600},   # 錬閃の観察日記(qwen2.5-coder:14b)
     {"hour":  3, "minute": 40, "script": r"F:\kagura\kagura_nightly.py", "abs": True, "args": ["deepseek-r1-32b"],
