@@ -1,0 +1,321 @@
+"""
+free_memo.py — 自由メモ（鍵つきメモ帳）第1弾：ストレージ層と「自分の番の最初」の読み書き
+
+仕様: docs/自由メモ_最終仕様_20261114.md
+
+- 住人ごとに1冊。型なし・採点なし・他の住人は読まない。
+- 追記のみ。消去はせず「アーカイブに退ける」（普段の視界には出ないが、本人が掘れば出てくる）。
+- 本人がピン留めしたものと直近の数件だけを、その住人の番の最初に本人に見せる。
+- 予想プロンプトへの自動差し込みはしない（このモジュールを予想系から import しないこと）。
+- 既存の観察日記・教訓・read_sheet（F:\\kagura\\data ほか）とは別の場所に置く。
+
+閉じ方（第1弾）:
+  メモの中身を返すのは MemoBook の中だけで、MemoBook は住人1人ぶんのフォルダしか開かない。
+  他の住人や見回り役のための関数は status() だけで、返すのは件数と更新日だけ（中身は返さない）。
+  このスクリプトの標準出力・ログにもメモの中身は書かない（デーモンが標準出力をログに残すため）。
+  鍵の暗号化・面倒見・文爺の巡回・週1の棚卸しは第2弾。
+
+使い方:
+  python free_memo.py turn <住人>     その住人の番の最初にやる読み書き（kagura / 神楽 / swallow など、どの呼び名でも可）
+  python free_memo.py status          全員ぶんの様子（件数と更新日だけ）
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+import json
+import datetime
+from pathlib import Path
+
+import requests
+
+ROOT = Path(os.environ.get("FREE_MEMO_ROOT", r"F:\kagura\free_memo"))
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
+
+RECENT_N = 5        # 初期視界に出す直近の件数
+PIN_MAX = 10        # 初期視界に出すピン留めの上限（超えたぶんは新しいピンを優先）
+TEXT_MAX = 1000     # メモ1件の長さの上限（文字）
+
+# 名簿は village_kote.json の14体（役割キー・名前）、モデルは名簿基準。
+# tier: 自立=鍵は自分で管理 / 準自立=メモは自分で書くが鍵は上の子 / 対象=面倒見の対象（第2弾で鍵預かりとセットで配る）
+# enabled: メモ帳を配ってあるか。第1弾は 神楽・理明・愛慧 の3体だけ。配るときは True にするだけ。
+RESIDENTS = [
+    {"id": "swallow",        "name": "神楽", "model": "hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:latest", "tier": "自立", "enabled": True},
+    {"id": "qwen3",          "name": "理明", "model": "qwen3:14b",           "tier": "自立",   "enabled": True},
+    {"id": "llama3_1",       "name": "愛慧", "model": "llama3.1:8b",         "tier": "自立",   "enabled": True},
+    {"id": "deepseek",       "name": "文爺", "model": "deepseek-r1:32b",     "tier": "自立",   "enabled": False, "options": {"num_gpu": 25}},
+    {"id": "qwen_coder_14b", "name": "錬閃", "model": "qwen2.5-coder:14b",   "tier": "自立",   "enabled": False},
+    {"id": "lfm_8b",         "name": "否問", "model": "hf.co/LiquidAI/LFM2.5-8B-A1B-GGUF:Q4_K_M", "tier": "自立", "enabled": False},
+    {"id": "granite",        "name": "巌",   "model": "granite-code:8b",     "tier": "自立",   "enabled": False},
+    {"id": "sougoshitsumon", "name": "夕凪", "model": "sougoshitsumon:latest", "tier": "自立", "enabled": False},
+    {"id": "qwen_coder_7b",  "name": "星月", "model": "qwen2.5-coder:7b",    "tier": "準自立", "enabled": False},
+    {"id": "gemma3",         "name": "磐礎", "model": "gemma3:4b",           "tier": "対象",   "enabled": False},
+    {"id": "lfm_jp",         "name": "青空", "model": "qwen2.5-coder:3b",    "tier": "対象",   "enabled": False},
+    {"id": "router",         "name": "翠風", "model": "qwen2.5:3b",          "tier": "対象",   "enabled": False},
+    {"id": "llama3_2",       "name": "蒼電", "model": "llama3.2:3b",         "tier": "対象",   "enabled": False},
+    {"id": "lfm_1b",         "name": "銀風", "model": "hf.co/LiquidAI/LFM2.5-1.2B-JP-GGUF:Q8_0", "tier": "対象", "enabled": False},
+]
+_ALIASES = {"kagura": "swallow", "qwen25-coder-14b": "qwen_coder_14b", "deepseek-r1-32b": "deepseek"}   # agents.json の id
+
+
+def find_resident(key: str) -> dict | None:
+    """役割キー・名前・agents.json の id のどれでも引ける。"""
+    key = _ALIASES.get(key, key)
+    return next((r for r in RESIDENTS if key in (r["id"], r["name"])), None)
+
+
+def _log(msg: str) -> None:
+    print(f"[free_memo] {msg}", flush=True)
+
+
+# ── ストレージ（住人1人ぶん。追記のみ） ───────────────────────────
+
+class MemoBook:
+    """
+    住人1人のメモ帳。memo.jsonl に1行ずつ足していくだけで、書き換えも削除もしない。
+      {"op": "memo", "id": "m-0001", "at": ..., "text": ...}     メモを書いた
+      {"op": "pin" / "unpin" / "archive" / "restore", "id": ..., "at": ...}   そのメモの扱いを変えた
+      {"op": "turn", "at": ..., "shown": n, "wrote": bool}       番が1回あった（中身は残さない）
+    いまの状態は、頭から読み直して組み立てる。
+    """
+
+    def __init__(self, resident_id: str):
+        r = find_resident(resident_id)
+        if not r:
+            raise ValueError(f"名簿にいない住人です: {resident_id}")
+        self.resident = r
+        self.dir = ROOT / r["id"]
+        self.path = self.dir / "memo.jsonl"
+
+    def _lines(self) -> list[dict]:
+        out = []
+        if self.path.exists():
+            with open(self.path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        try:
+                            out.append(json.loads(line))
+                        except Exception:
+                            pass          # 壊れた行は読み飛ばす（ファイルには手を付けない）
+        return out
+
+    def _append(self, rec: dict) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        rec = {**rec, "at": datetime.datetime.now().isoformat(timespec="seconds")}
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    def _state(self) -> list[dict]:
+        """メモを書いた順に並べ、pinned / archived を付けて返す。"""
+        memos: dict[str, dict] = {}
+        for i, rec in enumerate(self._lines()):
+            op, mid = rec.get("op"), rec.get("id")
+            if op == "memo" and mid:
+                memos[mid] = {"id": mid, "at": rec.get("at", ""), "text": rec.get("text", ""),
+                              "pinned": False, "archived": False, "pinned_seq": -1}
+            elif mid in memos:
+                if op == "pin":
+                    memos[mid]["pinned"], memos[mid]["pinned_seq"] = True, i
+                elif op == "unpin":
+                    memos[mid]["pinned"] = False
+                elif op == "archive":
+                    memos[mid]["archived"], memos[mid]["pinned"] = True, False
+                elif op == "restore":
+                    memos[mid]["archived"] = False
+        return list(memos.values())
+
+    # ── 本人が読む ──
+    def view(self) -> list[dict]:
+        """初期視界：ピン留め（新しく留めた順に PIN_MAX 件まで）＋直近 RECENT_N 件。アーカイブは出さない。古い順。"""
+        live = [m for m in self._state() if not m["archived"]]
+        pins = sorted([m for m in live if m["pinned"]], key=lambda m: -m["pinned_seq"])[:PIN_MAX]
+        ids = {m["id"] for m in pins} | {m["id"] for m in live[-RECENT_N:]}
+        return [m for m in live if m["id"] in ids]
+
+    def dig(self, include_archived: bool = True) -> list[dict]:
+        """本人が掘る用：アーカイブも含めて全部。"""
+        return [m for m in self._state() if include_archived or not m["archived"]]
+
+    # ── 本人が書く ──
+    def write(self, text: str) -> str | None:
+        text = (text or "").strip()[:TEXT_MAX]
+        if not text:
+            return None
+        n = sum(1 for rec in self._lines() if rec.get("op") == "memo")
+        mid = f"m-{n + 1:04d}"
+        self._append({"op": "memo", "id": mid, "text": text})
+        return mid
+
+    def _mark(self, op: str, mid: str, ok) -> bool:
+        m = next((m for m in self._state() if m["id"] == mid), None)
+        if not m or not ok(m):
+            return False
+        self._append({"op": op, "id": mid})
+        return True
+
+    def pin(self, mid: str) -> bool:
+        return self._mark("pin", mid, lambda m: not m["archived"] and not m["pinned"])
+
+    def unpin(self, mid: str) -> bool:
+        return self._mark("unpin", mid, lambda m: m["pinned"])
+
+    def archive(self, mid: str) -> bool:
+        return self._mark("archive", mid, lambda m: not m["archived"])
+
+    def restore(self, mid: str) -> bool:
+        return self._mark("restore", mid, lambda m: m["archived"])
+
+    def note_turn(self, shown: int, wrote: bool) -> None:
+        self._append({"op": "turn", "shown": shown, "wrote": wrote})
+
+
+def status() -> list[dict]:
+    """見回り用：全員ぶんの様子。件数と更新日だけで、メモの中身は返さない。"""
+    out = []
+    for r in RESIDENTS:
+        row = {"id": r["id"], "name": r["name"], "tier": r["tier"], "enabled": r["enabled"],
+               "memos": 0, "pinned": 0, "archived": 0, "last_memo_at": None, "turns": 0, "last_turn_at": None}
+        if (ROOT / r["id"] / "memo.jsonl").exists():
+            book = MemoBook(r["id"])
+            st = book._state()
+            turns = [rec for rec in book._lines() if rec.get("op") == "turn"]
+            row.update(memos=len(st), pinned=sum(m["pinned"] for m in st), archived=sum(m["archived"] for m in st),
+                       last_memo_at=st[-1]["at"] if st else None, turns=len(turns),
+                       last_turn_at=turns[-1].get("at") if turns else None)
+        out.append(row)
+    return out
+
+
+# ── 自分の番の最初にやる読み書き ─────────────────────────────────
+
+_PROMPT_HEAD = """あなたは村に暮らす{name}です。ここは、あなただけのメモ帳を開く時間です。
+
+このメモ帳は、あなた以外の誰も読みません。採点もされません。形式も決まっていません。
+何を残すかは、あなたが決めます。
+"""
+
+_PROMPT_VIEW = """
+## あなたがこれまでに書いたメモ（ピン留めしたものと、最近のもの）
+{memos}
+"""
+
+_PROMPT_EMPTY = """
+## あなたがこれまでに書いたメモ
+まだ何も書いていません。
+"""
+
+_PROMPT_WRITE = """
+## いま
+読み返したうえで、昨日から気になっていることがあれば、一言でもいいので書いてください。
+書きたいことがなければ、書かなくてかまいません。そのときは「なし」とだけ書いてください。
+
+答え方（この見出しのまま。中身はあなたの言葉で）:
+メモ: （書きたいこと。なければ なし）
+"""
+
+_PROMPT_MARKS = """ピン: （これからも毎回見たいメモの番号。なければ なし）
+しまう: （もう普段は見なくていいメモの番号。消えません。なければ なし）
+"""
+
+
+def build_prompt(name: str, memos: list[dict]) -> str:
+    p = _PROMPT_HEAD.format(name=name)
+    if memos:
+        lines = [f"- [{m['id']}]{'（ピン留め）' if m['pinned'] else ''} {m['at'][:10]}\n  {m['text']}" for m in memos]
+        p += _PROMPT_VIEW.format(memos="\n".join(lines))
+    else:
+        p += _PROMPT_EMPTY
+    p += _PROMPT_WRITE
+    if memos:
+        p += _PROMPT_MARKS
+    return p
+
+
+_NONE = re.compile(r"^[（(「『\s]*(なし|無し|ない|特になし|特にない|None|none|N/A|-|ー)?[)）」』。.\s]*$")
+
+
+def parse_reply(text: str) -> dict:
+    """返事から メモ / ピン / しまう を拾う。読み取れなければ「何も書かなかった」として扱う。"""
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL)
+    if "<think>" in text:
+        text = text.split("<think>")[0]
+    out = {"memo": "", "pin": [], "archive": []}
+    parts = re.split(r"^\s*(?:[#*\-]+\s*)?\**(メモ|ピン|しまう)\**\s*[:：]", text, flags=re.M)
+    for key, body in zip(parts[1::2], parts[2::2]):
+        body = body.strip().strip("*").strip()
+        if key == "メモ" and not out["memo"]:
+            if not _NONE.match(body) and not body.startswith("（書きたいこと"):
+                out["memo"] = body
+        elif key in ("ピン", "しまう"):
+            ids = [f"m-{int(n):04d}" for n in re.findall(r"(?:m-?)?(\d{1,4})", body)]   # 「m-0003」でも「3」でも可
+            out["pin" if key == "ピン" else "archive"] += ids
+    return out
+
+
+def _ask(resident: dict, prompt: str) -> str:
+    r = requests.post(
+        OLLAMA_URL,
+        json={"model": resident["model"], "prompt": prompt, "stream": False,
+              "options": {"temperature": 0.7, "num_predict": 1200, **resident.get("options", {})}},
+        timeout=900,
+    )
+    body = r.json()
+    if body.get("error"):
+        raise RuntimeError(str(body["error"])[:200])
+    return body.get("response", "") or ""
+
+
+def take_turn(resident_key: str, ask=_ask) -> dict:
+    """
+    その住人の番の最初にやること：自分のメモを読み返し、書きたければ書く。
+    何が起きても落ちない（メモが書けなくても、あとに続く本題は止めない）。
+    戻り値にもメモの中身は入れない。
+    """
+    res = {"ok": True, "resident": resident_key, "shown": 0, "wrote": False, "pinned": 0, "archived": 0, "skipped": ""}
+    try:
+        r = find_resident(resident_key)
+        if not r:
+            res["skipped"] = "名簿にいない"
+            return res
+        res["resident"] = r["name"]
+        if not r["enabled"]:
+            res["skipped"] = "まだメモ帳を配っていない"
+            return res
+        book = MemoBook(r["id"])
+        memos = book.view()
+        res["shown"] = len(memos)
+        reply = parse_reply(ask(r, build_prompt(r["name"], memos)))
+        shown_ids = {m["id"] for m in memos}
+        res["wrote"] = book.write(reply["memo"]) is not None
+        res["pinned"] = sum(book.pin(i) for i in reply["pin"] if i in shown_ids)
+        res["archived"] = sum(book.archive(i) for i in reply["archive"] if i in shown_ids and i not in reply["pin"])
+        book.note_turn(res["shown"], res["wrote"])
+    except Exception as e:
+        res["ok"] = False
+        res["skipped"] = f"失敗: {type(e).__name__}: {str(e)[:120]}"
+    return res
+
+
+def main(argv: list[str]) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    if len(argv) >= 3 and argv[1] == "turn":
+        r = take_turn(argv[2])
+        _log(f"{r['resident']}: 見せたメモ{r['shown']}件 / 書いた={'はい' if r['wrote'] else 'いいえ'} / "
+             f"ピン{r['pinned']} しまう{r['archived']}" + (f" / {r['skipped']}" if r["skipped"] else ""))
+        return 0          # メモの番は本題ではないので、失敗しても rc は 0
+    if len(argv) >= 2 and argv[1] == "status":
+        for s in status():
+            _log(f"{s['name']}（{s['tier']}{'' if s['enabled'] else '・未配布'}）: メモ{s['memos']}件 ピン{s['pinned']} "
+                 f"しまった{s['archived']} 最後に書いた日={(s['last_memo_at'] or 'なし')[:10]} 番の回数={s['turns']}")
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
