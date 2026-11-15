@@ -15,7 +15,8 @@ treasure_game.py — 広場のペア遊び「宝探し」：非同期ターン�
 
 手番: state["turn"] が "explorer" / "guide" / "hide" のどれか。その役の住人が巡回で来たときだけ1手すすむ。
   探索者が1手 → エンジンが結果を広場に書く → 案内役が次の番にヒントを1つ → くり返し。
-  宝を取ったら役を入れ替え、見つけた子が次の宝を隠す（hide）。
+  勝利条件は「宝の部屋で調べる」（試作どおり）。「取る」は1部屋に置いた小物を拾うだけで、進行には関係しない。
+  宝を見つけたら役を入れ替え、見つけた子が次の宝を隠す（hide）。
 
 ヒントの段階（解禁はコードが決める）:
   - ふだん（遠いヒント）: 方角（北・南・東・西）を言えない。
@@ -56,6 +57,7 @@ HINT_MAX = 200       # ヒント・手がかり・一言の長さの上限（文
 
 START = "玄関"
 ROOM_POOL = ["書庫", "台所", "中庭", "物置", "鐘楼", "井戸端", "納戸", "茶室", "土蔵", "厩舎", "縁側", "温室"]
+ITEM_WORDS = ["古い鍵", "真鍮の羅針盤", "欠けた地図", "銀の鈴", "木彫りの鳥"]     # 試作と同じ小物
 DIRS = {"北": (0, 1), "南": (0, -1), "東": (1, 0), "西": (-1, 0)}
 ACTIONS = ["北", "南", "東", "西", "調べる", "取る", "手がかり"]
 _DIR_WORDS = ["北", "南", "東", "西", "きた", "みなみ", "ひがし", "にし"]
@@ -169,6 +171,10 @@ def _name(rid: str) -> str:
 
 
 def _place(state: dict, room: str, clue: str) -> None:
+    """宝を置いて遊びを始める。小物（宝とは別の、拾えるだけの物）も1部屋に置く。"""
+    spots = [n for n in state["rooms"] if n not in (room, state["start"])] or \
+            [n for n in state["rooms"] if n != room]
+    state.update(item=random.choice(ITEM_WORDS), item_room=random.choice(sorted(spots)), item_taken=False)
     state.update(treasure=room, clue=clue.strip()[:HINT_MAX], phase="play", turn="explorer",
                  pos=state["start"], visited=[state["start"]], moves=0, since_progress=0, noticed="", examined=[],
                  best_dist=bfs(state["rooms"], state["start"])[room])
@@ -209,8 +215,10 @@ def explorer_view(state: dict) -> str:
     looked = "もう調べた" if here in state.get("examined", []) else "まだ調べていない"
     out = (f"いまいる部屋: {here}（{looked}）\n出口: {exits}\n"
            f"これまでに通った部屋: {'、'.join(state['visited'])}")
-    if state.get("noticed"):          # 自分で調べて知ったことは、次の番でも覚えている
-        out += f"\nあなたが調べて分かったこと: {state['noticed']}には何かが隠してある（その部屋で「取る」と取れる）"
+    if state.get("item_taken"):
+        out += f"\n持ち物: {state['item']}（拾った小物。宝ではない）"
+    elif state.get("noticed"):        # 自分で調べて知ったことは、次の番でも覚えている
+        out += f"\nあなたが調べて分かったこと: {state['noticed']}に{state['item']}が落ちている（宝ではない。その部屋で「取る」と拾える）"
     return out
 
 
@@ -225,12 +233,13 @@ def guide_view(state: dict) -> str:
              for name in rooms]
     dist = bfs(rooms, state["treasure"])
     out = ("地図:\n" + "\n".join(lines) +
-           f"\n宝のある部屋: {state['treasure']}\n探索者がいまいる部屋: {state['pos']}（宝まであと{dist[state['pos']]}歩）")
+           f"\n宝のある部屋: {state['treasure']}"
+           f"\n小物（宝ではない。拾えるだけ）: {state['item']}が{state['item_room']}にある\n探索者がいまいる部屋: {state['pos']}（宝まであと{dist[state['pos']]}歩）")
     if strong_hint(state):
         here = state["pos"]
         nxt = [d for d, r in rooms[here]["exits"].items() if dist[r] < dist[here]]
         out += "\n宝に近づく出口: " + ("・".join(nxt) if nxt else
-                                  "（なし。探索者はもう宝の部屋にいる。「いまいる部屋を調べて、取る」と伝えてよい）")
+                                  "（なし。探索者はもう宝の部屋にいる。「いまいる部屋を調べて」と伝えてよい）")
     return out
 
 
@@ -264,8 +273,8 @@ def _options(state: dict) -> str:
     here = state["rooms"][state["pos"]]
     lines = [f"- {d} … {d}の出口から、となりの部屋へ進む" for d in DIRS if d in here["exits"]]
     if state["pos"] not in state.get("examined", []):      # もう調べて何もなかった部屋では、調べる手を出さない
-        lines.append("- 調べる … いまいる部屋に宝が隠してあるか確かめる（部屋は調べないと分からない）")
-    lines += ["- 取る … いまいる部屋に隠してある宝を取る",
+        lines.append("- 調べる … いまいる部屋を調べる（宝が隠してあれば、これで見つかる）")
+    lines += ["- 取る … いまいる部屋に落ちている小物を拾う（宝探しには関係しない）",
               "- 手がかり … 宝を隠した人の書き置きを読む"]
     return "\n".join(lines)
 
@@ -296,15 +305,20 @@ def apply_move(state: dict, move: str | None) -> tuple[str, bool]:
     elif move == "調べる":
         if here not in state["examined"]:
             state["examined"].append(here)
-        if here == state["treasure"]:
+        if here == state["treasure"]:               # 勝利条件：宝の部屋で「調べる」（試作どおり）
+            found = True
+            text = f"{who}は{here}を調べて、宝を見つけた！（{state['moves'] + 1}手め）"
+        elif here == state.get("item_room") and not state.get("item_taken"):
             state["noticed"] = here
-            text = f"{who}は{here}を調べた。何かが隠してある。取れそうだ。"
+            text = f"{who}は{here}を調べた。宝はなかったが、{state['item']}が落ちている。"
         else:
             text = f"{who}は{here}を調べた。ここには何もなさそうだ。"
-    elif move == "取る":
-        found = here == state["treasure"]
-        text = (f"{who}は{here}で宝を見つけた！（{state['moves'] + 1}手め）" if found
-                else f"{who}は{here}で何か取ろうとしたが、取るものがなかった。")
+    elif move == "取る":                            # 小物を拾うだけ。宝とは別で、進行には関係しない
+        if here == state.get("item_room") and not state.get("item_taken"):
+            state["item_taken"] = True
+            text = f"{who}は{here}で{state['item']}を拾った。（宝ではないけれど、いいものだ）"
+        else:
+            text = f"{who}は{here}で何か取ろうとしたが、取るものがなかった。"
     elif move == "手がかり":
         text = f"{who}は書き置きを読んだ。「{state['clue']}」"
     else:

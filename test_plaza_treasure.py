@@ -107,6 +107,25 @@ def test_game():
     r = tg.take_turn("神楽", lambda res, p: seen.append(p) or "ヒント: 遠回りせず、近づく出口へ")
     assert r["strong"] and r["posted"] and "宝に近づく出口" in seen[-1] and "強いヒント" in seen[-1]
 
+    # 小物：宝とは別の部屋に1つ。調べると気づき、取ると拾える。拾っても宝探しは進まない
+    st = tg.load()
+    assert st["item"] in tg.ITEM_WORDS and st["item_room"] in st["rooms"]
+    assert st["item_room"] not in (st["treasure"], tg.START) and not st["item_taken"]
+    assert st["item"] not in plaza_text(gid) and st["item"] not in tg.explorer_view(st)
+    it = json.loads(json.dumps(st))
+    it["pos"] = it["item_room"]
+    text, found = tg.apply_move(it, "取る")                                          # 調べる前でも拾える
+    assert it["item_taken"] and not found and it["item"] in text
+    assert "取るものがなかった" in tg.apply_move(it, "取る")[0]                       # 2度は拾えない
+    it = json.loads(json.dumps(st))
+    it["pos"] = it["item_room"]
+    text, found = tg.apply_move(it, "調べる")
+    assert not found and it["item"] in text and it["item"] in tg.explorer_view(it) and "調べる" not in tg._options(it)
+    assert f"{st['item']}が{st['item_room']}にある" in tg.guide_view(st)
+    it = json.loads(json.dumps(st))
+    it["pos"] = it["treasure"]
+    assert tg.apply_move(it, "取る")[1] is False and tg.apply_move(it, "調べる")[1] is True
+
     # 長い停滞のひと押しは、どの部屋にいても同じ文。方角・部屋名・近道は入らない
     pushes = set()
     for pos in s["rooms"]:
@@ -134,9 +153,10 @@ def test_game():
         dist = tg.bfs(st["rooms"], st["treasure"])
         here = st["pos"]
         if here == st["treasure"]:
-            assert tg.take_turn("愛慧", says("手: 調べる"))["found"] is False
-            tg.take_turn("神楽", says("ヒント: そこだよ、手を伸ばして"))
-            r = tg.take_turn("愛慧", says("手: 取る\nひとこと: あった！"))
+            assert tg.take_turn("愛慧", says("手: 取る"))["found"] is False        # 「取る」では見つからない
+            assert "取るものがなかった" in plaza_text(gid)
+            tg.take_turn("神楽", says("ヒント: そこだよ、よく見て"))
+            r = tg.take_turn("愛慧", says("手: 調べる\nひとこと: あった！"))        # 宝の部屋で「調べる」＝発見
             assert r["found"]
         else:
             d = next(d for d, room in st["rooms"][here]["exits"].items() if dist[room] < dist[here])
