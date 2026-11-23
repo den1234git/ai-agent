@@ -1232,20 +1232,9 @@ try:
             print(f"[scheduler] 選挙採点ジョブ エラー: {e}")
 
     _scheduler = BackgroundScheduler(timezone=pytz.timezone("Asia/Tokyo"))
-    # 地震: 毎朝6時予測 / 毎夜22時答え合わせ
-    _scheduler.add_job(_precursor_monitor_job,"cron", hour=5,  minute=0,
-                       id="precursor_monitor", replace_existing=True)
-    _scheduler.add_job(_precursor_resolve_job,"cron", hour=6, minute=30,
-                       id="precursor_resolve", replace_existing=True)
-    _scheduler.add_job(_jishin_morning_job,  "cron", hour=6,  minute=0,
-                       id="jishin_morning",  replace_existing=True)
-    _scheduler.add_job(_jishin_resolve_job,  "cron", hour=22, minute=0,
-                       id="jishin_resolve",  replace_existing=True)
-    # 競馬: 土日月 10時予想 / 夜19時答え合わせ（8時だとデータ未揃いのためスキップ多発）
-    _scheduler.add_job(_keiba_predict_job,   "cron", day_of_week="5,6,0", hour=10, minute=0,
-                       id="keiba_predict",   replace_existing=True)
-    _scheduler.add_job(_keiba_resolve_job,   "cron", day_of_week="5,6,0", hour=19, minute=0,
-                       id="keiba_resolve",   replace_existing=True)
+    # 地震・前震・競馬の定時実行は village_daemon.py に移管（2026-11-12）。
+    # サーバーが落ちていても回るよう、デーモンが yosouya_jobs.py を直接起動する。
+    # ここで add_job すると二重実行になるので登録しない（関数は手動トリガ用に残す）。
     # 選挙: 毎日深夜1時 自動採点
     _scheduler.add_job(_election_grade_job,  "cron", hour=1,  minute=0,
                        id="election_grade",  replace_existing=True)
@@ -1254,8 +1243,7 @@ try:
                        id="brier_score",     replace_existing=True)
     _scheduler.start()
     print("[scheduler] ジョブ登録完了:")
-    print("  地震: 毎朝6:00 予測 / 毎夜22:00 答え合わせ")
-    print("  競馬: 土日月8:00 全レース予想 / 土日月19:00 答え合わせ")
+    print("  地震・前震・競馬: village_daemon.py に移管（ここでは登録しない）")
     print("  選挙: 毎日1:00 自動採点")
 
     @app.post("/jishin/trigger/precursor")
@@ -1367,6 +1355,31 @@ except Exception as e:
     print(f"[PATCH board-play FAILED] {e}")
     traceback.print_exc()
 
+# === 板CTF: 村の2体が対戦 ===
+try:
+    @app.post("/board-ctf")
+    def board_ctf_trigger():
+        import threading
+        def _run():
+            try:
+                import sys, os
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                from village_ctf_player import run_ctf_match
+                run_ctf_match()
+            except Exception as e:
+                import traceback as _tb
+                print(f"[board-ctf] エラー: {e}")
+                _tb.print_exc()
+        threading.Thread(target=_run, daemon=True).start()
+        return {"status": "started",
+                "message": "CTF対戦を開始しました。2体が対戦します（join に約1分、対戦に数分かかります）。"}
+
+    print("[PATCH] /board-ctf (CTFトリガ) を配線しました")
+except Exception as e:
+    import traceback
+    print(f"[PATCH board-ctf FAILED] {e}")
+    traceback.print_exc()
+
 
 # === 掲示板日記: board_diary.py に繋ぐ ===
 try:
@@ -1420,3 +1433,15 @@ except Exception as e:
     print(f"[PATCH board-play FAILED] {e}")
     traceback.print_exc()
 
+
+
+# === 本棚（人間が読む画面。読み取り専用）: bookshelf_api.py を配線 ===
+# http://localhost:8000/bookshelf で、教材の一覧→本文が読める。
+try:
+    import bookshelf_api as _bsapi
+    app.include_router(_bsapi.router)
+    print("[PATCH] 本棚 /bookshelf を配線しました")
+except Exception as e:
+    import traceback
+    print(f"[PATCH bookshelf FAILED] {e}")
+    traceback.print_exc()
