@@ -12,7 +12,7 @@ bookshelf.py — LA側の本棚（村の子が自分で読む棚）
 小さいモデルに増える役割＝「棚から次の1冊を読む」:
   bookshelf.next_for("翠風")  → まだ読んでいない次の教材（無ければ None）
   bookshelf.read_book("003")  → 本文
-  bookshelf.mark_read("翠風", "003")
+  bookshelf.mark_read("翠風", "003")   ← 読み終えた後だけ。長い教材は next_part_for / finish_part で1部ずつ
 
 置き場所: F:\\kagura\\bookshelf\\（git の外。環境変数 BOOKSHELF_DIR で変更可）
 la_deliver（配達）の対象にしない。
@@ -119,6 +119,79 @@ def _append(name: str, rec: dict) -> bool:
         return True
     except Exception:
         return False
+
+
+# ── 長い教材の分割（小さい子が一括で読めない長さ向け） ──
+PART_MAX_CHARS = 2800
+
+
+def split_parts(text: str, max_chars: int = PART_MAX_CHARS) -> list[str]:
+    """段落の切れ目で、1部が max_chars 以内になるように分ける。
+    1段落が max_chars を超えるときは、その段落だけ文の切れ目（。）で刻む。"""
+    paras = [x for x in re.split(r"\n\s*\n", text) if x.strip()]
+    pieces: list[str] = []
+    for para in paras:
+        if len(para) <= max_chars:
+            pieces.append(para)
+            continue
+        cur = ""
+        for sent in re.split(r"(?<=。)", para):
+            if cur and len(cur) + len(sent) > max_chars:
+                pieces.append(cur)
+                cur = ""
+            cur += sent
+        if cur:
+            pieces.append(cur)
+    parts, cur = [], ""
+    for pc in pieces:
+        if cur and len(cur) + len(pc) + 2 > max_chars:
+            parts.append(cur)
+            cur = ""
+        cur = (cur + "\n\n" + pc) if cur else pc
+    if cur:
+        parts.append(cur)
+    return parts or [text]
+
+
+def book_parts(no: str, max_chars: int = PART_MAX_CHARS) -> list[str]:
+    body = read_book(no)
+    return split_parts(body, max_chars) if body else []
+
+
+PARTS = "parts.jsonl"
+
+
+def _done_parts(resident: str, no: str) -> set[int]:
+    return {r["part"] for r in _jsonl(PARTS) if r.get("who") == resident and r.get("id") == no}
+
+
+def next_part_for(resident: str):
+    """次に読む1部を返す。{id,title,part,total,text}。全部読み終えていれば None。
+    途中まで読んだ教材は、その続きから返す。"""
+    done_books = read_ids(resident)
+    for b in books():
+        if b["id"] in done_books:
+            continue
+        parts = book_parts(b["id"])
+        if not parts:
+            continue
+        done = _done_parts(resident, b["id"])
+        for i, t in enumerate(parts, 1):
+            if i not in done:
+                return {"id": b["id"], "title": b["title"], "part": i, "total": len(parts), "text": t}
+    return None
+
+
+def finish_part(resident: str, no: str, part: int, total: int) -> bool:
+    """その部を『読み終えた』ときだけ呼ぶ（落ちた・空の返答のときは呼ばない）。
+    最後の部を終えたとき、はじめて教材を『読んだ』に数える。"""
+    if not (1 <= part <= total):
+        return False
+    if not _append(PARTS, {"at": _now(), "who": resident, "id": no, "part": part, "total": total}):
+        return False
+    if len(_done_parts(resident, no)) >= total:
+        return mark_read(resident, no)
+    return True
 
 
 # ── 読む役割 ──
