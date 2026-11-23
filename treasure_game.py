@@ -49,6 +49,16 @@ STATE_PATH = GAME_DIR / "treasure_state.json"
 HISTORY_PATH = GAME_DIR / "treasure_history.jsonl"
 
 ROOMS_MIN, ROOMS_MAX = 6, 8
+
+# 宝探しに出られる住人（役割キー）。広場の雑談の参加者（plaza.MEMBERS）とは別のリスト。
+# 面倒見ペアの小さい子（翠風＝router）を探索者に迎えるために分けた。雑談の参加者は増やさない。
+GAME_MEMBERS = set(plaza.MEMBERS) | {"router"}
+
+
+def game_member(key: str) -> dict | None:
+    r = fm.find_resident(key)
+    return r if r and r["id"] in GAME_MEMBERS else None
+
 STALL_N = 3          # この手数つづけて宝に近づけなかったら、強いヒント解禁
 PUSH_N = 6           # この手数つづけて近づけなかったら、進行役（コード）が位置に依らない一言を足す
 PUSH_TEXT = "（進行役のひと押し）{explorer}、近くのものを調べてみたら？　部屋は「調べる」ことができて、見つけたものは「取る」ことができるよ。"
@@ -183,9 +193,9 @@ def _place(state: dict, room: str, clue: str) -> None:
 def new_game(guide_key: str, explorer_key: str, n_rooms: int = 7, seed: int | None = None,
              hider: bool = False, round_no: int = 1) -> dict:
     """新しい遊び。hider=False なら最初の宝はエンジンが隠す。True なら案内役が隠す番から始まる。"""
-    g, e = plaza.member(guide_key), plaza.member(explorer_key)
+    g, e = game_member(guide_key), game_member(explorer_key)
     if not g or not e or g["id"] == e["id"]:
-        raise ValueError("案内役と探索者は、広場の参加者から別々の2人を選んでください")
+        raise ValueError("案内役と探索者は、宝探しの参加者（GAME_MEMBERS）から別々の2人を選んでください")
     rng = random.Random(seed)
     rooms = make_map(rng, n_rooms)
     state = {"id": "t-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + f"-r{round_no}", "round": round_no,
@@ -359,6 +369,7 @@ def _finish(state: dict) -> None:
                             "started_at": state["started_at"],
                             "found_at": datetime.datetime.now().isoformat(timespec="seconds")},
                            ensure_ascii=False) + "\n")
+    _say(state, f"（記録）{_name(state['guide'])}と{_name(state['explorer'])}のペアで、{state['moves']}手で宝が見つかった。")
     new_game(state["explorer"], state["guide"], n_rooms=len(state["rooms"]), hider=True,
              round_no=state["round"] + 1)
 

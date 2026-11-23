@@ -10,6 +10,7 @@ village_daemon.py — Windowsサービスとして常駐するスケジューラ
 毎日 06:00 → yosouya_jobs.py jishin（直近24hのM4以上を余震予測）
 毎日 06:30 → yosouya_jobs.py precursor_resolve（前震の答え合わせ）
 毎日 09:00 → village_study.py
+毎日 11:00 → village_pair_task.py（面倒見ペア出動 — senior が先導・junior が追随）
 毎日 12:00 → board_members_post（掲示板出動 1回目）
 毎日 17:30 → yosouya_jobs.py keiba_resolve（競馬の答え合わせ。外部サイト・ギルドの照合と信頼度更新も）
 毎日 18:00 → board_members_post（掲示板出動 2回目）
@@ -53,6 +54,8 @@ SCHEDULE = [
     # 25分を過ぎたら次のレースを始めずに切り上げ、03:00 の神楽の夜間処理に場所を空ける。
     {"hour":  2, "minute": 30, "script": YOSOUYA_JOBS, "args": ["keiba_guild", "today"], "key": "keiba_guild",
      "timeout": 50 * 60},
+    {"hour":  2, "minute": 50, "script": "kyozai_sync.py",     "key": "kyozai_sync",
+    "timeout": 300},
     {"hour":  3, "minute":  0, "script": "honeypot_sync.py",    "key": "hp_sync"},
     # 自由メモ：その住人の番の最初に、自分のメモ帳だけを開いて読み書きする（1回1分ほど。書かなくてもよい）。
     # 神楽は観察日記の直前。理明・愛慧は夜間枠が無いので、ここに短い枠を作る。失敗しても rc=0 で後ろを止めない。
@@ -77,12 +80,16 @@ SCHEDULE = [
      "timeout": 2 * 3600},
     {"hour":  6, "minute": 30, "script": YOSOUYA_JOBS, "args": ["precursor_resolve"], "key": "precursor_resolve"},
     {"hour":  9, "minute":  0, "script": "village_study.py",    "key": "study"},
+    # 面倒見ペア: senior が先導投稿 → junior が追随。junior が無効出力なら senior が肩代わり。
+    {"hour": 11, "minute":  0, "script": "village_pair_task.py", "key": "pair_task",
+     "timeout": 30 * 60},
     {"hour": 12, "minute":  0, "script": BOARD_MEMBERS_SCRIPT,  "key": "board_am"},
     {"hour": 17, "minute": 30, "script": YOSOUYA_JOBS, "args": ["keiba_resolve"],     "key": "keiba_resolve"},
     {"hour": 18, "minute":  0, "script": BOARD_MEMBERS_SCRIPT,  "key": "board_pm"},
     {"hour": 19, "minute": 30, "script": YOSOUYA_JOBS, "args": ["keiba_resolve"],     "key": "keiba_resolve2"},
     {"hour": 21, "minute":  0, "script": "board_news_cycle.py", "key": "news"},
     {"hour": 22, "minute":  0, "script": YOSOUYA_JOBS, "args": ["jishin_resolve"],    "key": "jishin_resolve"},
+    {"hour": 15, "minute": 0, "script": "seisaku_auto.py", "key": "seisaku_auto", "timeout": 3600},
 ]
 
 # 予定時刻からこの分数以内なら実行する（デーモンを昼に起動しても、朝の分をまとめて走らせない）

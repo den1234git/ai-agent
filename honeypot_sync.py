@@ -33,7 +33,32 @@ STATE_FILE  = os.path.join(_BASE, "honeypot_sync_state.json")
 API_BASE    = "https://fnoita-board.mogumogu7la001.workers.dev"
 
 
+def _load_dotenv_if_needed(name: str = "BOARD_ADMIN_SECRET") -> None:
+    """環境変数に無ければ、このフォルダの .env から読む（値は表示しない）。
+
+    VillageDaemon から子プロセスとして起動されると、app.py が行う load_dotenv() の
+    環境が引き継がれず、BOARD_ADMIN_SECRET が空になって毎朝 rc=1 で落ちていた
+    （2026-10-22〜）。既にある環境変数は上書きしない。
+    """
+    if os.environ.get(name):
+        return
+    path = os.path.join(_BASE, ".env")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() == name:
+                    os.environ[name] = v.strip().strip('"').strip("'")
+                    return
+    except OSError:
+        pass
+
+
 def _admin_token() -> str:
+    _load_dotenv_if_needed()
     secret = os.environ.get("BOARD_ADMIN_SECRET", "")
     if not secret:
         raise RuntimeError("BOARD_ADMIN_SECRET が設定されていません")
