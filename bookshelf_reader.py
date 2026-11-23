@@ -49,8 +49,9 @@ def ask_model(name: str, item: dict) -> str:
     prompt = (
         f"あなたは{name}です。本棚の教材『{item['title']}』{where}を読みました。\n\n"
         f"=== 本文 ===\n{item['text']}\n=== ここまで ===\n\n"
-        "読んで心に残ったことを、本文に出てくる言葉を1つ入れて、1〜2文で書いてください。"
-        "本文を写さず、自分の言葉で。読めなかったときは「読めず」とだけ書いてください。"
+        "読んで心に残ったことを、1〜2文の感想で書いてください。感想には、本文に出てくる言葉を1つ入れてください。"
+        "あらすじは書かないでください。本文を写さず、あなた自身が感じたことを、あなたの言葉で。"
+        "感想の文だけを出力してください。"
     )
     r = requests.post(OLLAMA_URL, json={"model": model_of(name), "prompt": prompt, "stream": False,
                                         "options": {"temperature": 0.5, "num_predict": 300,
