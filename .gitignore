@@ -30,3 +30,5 @@ tts_output/
 _backups/
 backups/
 _deleted_backup/
+# ムスビの配布棚のクローン（la_scripts_sync.py が作る）
+la-scripts-clone/
