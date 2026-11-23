@@ -318,6 +318,13 @@ class Relay:
             f"# 一言返し — {name} → {junior}（{resident['model']}）\n\n{text}\n",
             encoding="utf-8")
         _log(f"{name}: 一言返し → {junior} {len(text)}文字")
+        # ペアメモにも1行残す（本文はそのまま。失敗しても本筋には影響しない）
+        try:
+            import pair_memo
+            if text.strip():
+                pair_memo.append(name, name, f"感想文リレー{self.out.name}：{junior}の感想への一言返し → {text.strip()[:200]}")
+        except Exception:
+            pass
 
     def run_resident(self, seq: int, step_no: int, resident: dict) -> None:
         try:
