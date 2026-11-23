@@ -2,6 +2,7 @@
 village_daemon.py — Windowsサービスとして常駐するスケジューラー
 
 毎日 02:30 → yosouya_jobs.py keiba_guild today（外部予想サイトの記録と、競馬ギルドの合議予想。25分で切り上げ）
+毎日 02:55 → la_scripts_sync.py（ムスビの配布棚からスクリプトをコピー。実行はしない）
 毎日 03:00 → honeypot_sync.py（ハニーポットログをローカルに同期）
 毎日 03:00 / 03:05 / 03:10 → free_memo.py turn（神楽・理明・愛慧の自由メモ。神楽は観察日記の直前）
 毎日 03:00 / 03:20 / 03:40 → kagura_nightly.py（神楽・錬閃・文爺の観察日記）
@@ -18,6 +19,9 @@ village_daemon.py — Windowsサービスとして常駐するスケジューラ
 毎日 21:00 → board_news_cycle.py
 毎日 22:00 → yosouya_jobs.py jishin_resolve（余震予測の答え合わせ）
 
+空き時間の仕事: 10分おきに、待ち行列が空のときだけ「空き判定→仕事を1つ」を行列の中で走らせる（idle_runner.tick）。
+  人間が操作中・ゲーム中・次の固定枠が近い、のときは何もしない。止めるときは F:\\kagura\\idle\\idle_off.flag を置く。
+
 ジョブは時刻が来たら待ち行列に入り、1本ずつ順番に走る。
   - 長いジョブ（競馬は数時間）の最中に来た予定も、飛ばさず後ろに並ぶ
   - 同時に2本走らないので Ollama の取り合いにならない
@@ -33,6 +37,7 @@ import logging
 import locale
 import queue
 import threading
+from pathlib import Path
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PYTHON = sys.executable
@@ -56,6 +61,9 @@ SCHEDULE = [
      "timeout": 50 * 60},
     {"hour":  2, "minute": 50, "script": "kyozai_sync.py",     "key": "kyozai_sync",
     "timeout": 300},
+    # ムスビの配布棚（den1234git/la-scripts）→ server へコピーするだけ。実行はしない。
+    {"hour":  2, "minute": 55, "script": "la_scripts_sync.py", "key": "la_scripts_sync",
+     "timeout": 120},
     {"hour":  3, "minute":  0, "script": "honeypot_sync.py",    "key": "hp_sync"},
     # 自由メモ：その住人の番の最初に、自分のメモ帳だけを開いて読み書きする（1回1分ほど。書かなくてもよい）。
     # 神楽は観察日記の直前。理明・愛慧は夜間枠が無いので、ここに短い枠を作る。失敗しても rc=0 で後ろを止めない。
@@ -90,6 +98,14 @@ SCHEDULE = [
     {"hour": 21, "minute":  0, "script": "board_news_cycle.py", "key": "news"},
     {"hour": 22, "minute":  0, "script": YOSOUYA_JOBS, "args": ["jishin_resolve"],    "key": "jishin_resolve"},
     {"hour": 15, "minute": 0, "script": "seisaku_auto.py", "key": "seisaku_auto", "timeout": 3600},
+    # 宝探し（理明＝案内役／翠風＝探索者）＋広場の立ち寄り。初回の試運転は1周分だけ（2周目は記録を見てから）。
+    # 番でなければ空振りするだけ（LLMも呼ばない）。手番は treasure_game.py が持つ。
+    # ニュース(21:00)が長引いても、ジョブは直列キューに並ぶだけで飛ばない。
+    # 設計: docs/宝探し_デーモン組み込み設計_20261123.md
+    {"hour": 21, "minute": 10, "script": "treasure_game.py", "args": ["turn", "翠風"],  "key": "treasure_a1",  "timeout": 600},
+    {"hour": 21, "minute": 13, "script": "plaza.py",         "args": ["turn", "理明"],  "key": "plaza_rimei",  "timeout": 600},
+    {"hour": 21, "minute": 22, "script": "plaza.py",         "args": ["visit", "神楽"], "key": "plaza_kagura", "timeout": 600},
+    {"hour": 21, "minute": 25, "script": "plaza.py",         "args": ["visit", "愛慧"], "key": "plaza_aie",    "timeout": 600},
 ]
 
 # 予定時刻からこの分数以内なら実行する（デーモンを昼に起動しても、朝の分をまとめて走らせない）
@@ -148,10 +164,44 @@ def due_jobs(now: datetime.datetime, ran_today: dict) -> list:
     return due
 
 
+# ---- 空き時間の仕事 --------------------------------------------------------
+IDLE_TICK_SEC = 10 * 60
+IDLE_FLAG = Path(os.environ.get("IDLE_DIR", r"F:\kagura\idle")) / "idle_off.flag"
+
+
+def minutes_to_next_slot(now: datetime.datetime):
+    """いまから、次の固定枠の開始までの分数（SCHEDULE から計算）。"""
+    best = None
+    for job in SCHEDULE:
+        for add in (0, 1):
+            t = now.replace(hour=job["hour"], minute=job["minute"], second=0, microsecond=0) + datetime.timedelta(days=add)
+            if t > now:
+                m = (t - now).total_seconds() / 60.0
+                best = m if best is None else min(best, m)
+                break
+    return best
+
+
+def idle_tick():
+    """行列の中で呼ばれる（直列なので、固定ジョブと同時には走らない）。失敗しても握る。"""
+    try:
+        if IDLE_FLAG.exists():
+            return
+        import idle_runner  # 遅延 import（失敗しても固定ジョブは止めない）
+        r = idle_runner.tick(next_slot_in_min=minutes_to_next_slot(datetime.datetime.now()), daemon_busy=False)
+        if r.get("ran"):
+            logging.info(f"IDLE {r.get('job')} → {'成功' if r.get('ok') else '失敗'}")
+    except Exception as e:
+        logging.error(_safe(f"IDLE ERROR: {e}"))
+
+
 def _worker(q: "queue.Queue"):
     while True:
         job = q.get()
         try:
+            if job.get("idle"):
+                idle_tick()
+                continue
             run_script(
                 job["script"],
                 abs_path=job.get("abs", False),
@@ -169,9 +219,14 @@ def main():
     ran_today = {}  # key → date
     q: "queue.Queue" = queue.Queue()
     threading.Thread(target=_worker, args=(q,), daemon=True).start()
+    last_idle = time.time()  # 起動直後の10分は何もしない
 
     while True:
         now = datetime.datetime.now()
+        # 空き時間の仕事: 行列が空で、前回から10分たったら、判断の1回分を行列に入れる
+        if time.time() - last_idle >= IDLE_TICK_SEC and q.unfinished_tasks == 0:
+            last_idle = time.time()
+            q.put({"key": "idle_tick", "idle": True})
         for job in due_jobs(now, ran_today):
             waiting = q.unfinished_tasks
             if waiting:

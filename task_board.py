@@ -251,9 +251,10 @@ def hourly_count(now=None) -> int:
     return n
 
 
-def pick_next(now=None, idle_min=None):
+def pick_next(now=None, idle_min=None, max_timeout=None):
     """次にやる仕事。人間の依頼が先、なければ常設を優先順に。
     idle_min を渡すと、必要な無操作の長さがそれを超える仕事は飛ばして、次の候補を見る（長い仕事が先頭で詰まらない）。
+    max_timeout（秒）を渡すと、最大実行時間がそれを超える仕事も飛ばす（次の固定枠に食い込まないため）。
     返り値: {"id","title","template","params","source":"queue"|"standing","script","args","timeout","ok_marker","min_idle_min"} か None"""
     for j in load_queue():
         if j["status"] == "waiting":
@@ -262,6 +263,8 @@ def pick_next(now=None, idle_min=None):
                 continue
             t = TEMPLATES[j["template"]]
             if idle_min is not None and t["min_idle_min"] > idle_min:
+                continue
+            if max_timeout is not None and t["timeout"] > max_timeout:
                 continue
             return {"id": j["id"], "title": t["title"], "template": j["template"], "params": j["params"],
                     "source": "queue", "script": cmd[0], "args": cmd[1], "timeout": t["timeout"],
@@ -278,6 +281,8 @@ def pick_next(now=None, idle_min=None):
             continue
         t = TEMPLATES[j["template"]]
         if idle_min is not None and t["min_idle_min"] > idle_min:
+            continue
+        if max_timeout is not None and t["timeout"] > max_timeout:
             continue
         return {"id": j["id"], "title": j["title"], "template": j["template"], "params": params,
                 "source": "standing", "script": cmd[0], "args": cmd[1], "timeout": t["timeout"],

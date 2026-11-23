@@ -11,7 +11,7 @@ idle_runner.py — 空き時間に、仕事を1つだけ走らせる（1回の�
 使い方:
   python idle_runner.py --status     今の判定と、次にやる仕事を表示（何も走らせない）
   python idle_runner.py --once       1回の判断を実行（デーモンから10分おきに呼ぶ想定）
-デーモン組み込み: tick(next_slot_in_min=..., daemon_busy=...) を呼ぶ（組み込みは別途）
+デーモン組み込み: village_daemon が10分おきに、待ち行列が空のときだけ tick() を行列の中で呼ぶ
 """
 from __future__ import annotations
 
@@ -58,9 +58,11 @@ def tick(next_slot_in_min=None, daemon_busy=False, runner=None) -> dict:
     if task_board.hourly_count() >= task_board.HOURLY_CAP:
         _log(f"見送り: 1時間の上限（{task_board.HOURLY_CAP}件）")
         return {"ran": False, "why": ["1時間の上限"]}
-    job = task_board.pick_next(idle_min=gate["idle_min"] or 0)
+    # 次の固定枠の5分前までに終わる仕事だけ選ぶ（長い仕事が固定枠を遅らせないため）
+    max_sec = None if next_slot_in_min is None else max(0, (next_slot_in_min - 5) * 60)
+    job = task_board.pick_next(idle_min=gate["idle_min"] or 0, max_timeout=max_sec)
     if not job:
-        _log("やる仕事が無い（長い仕事は、無操作が足りず見送り中のものを含む）")
+        _log("やる仕事が無い（長い仕事は、無操作・次の枠までの時間が足りず見送り中のものを含む）")
         return {"ran": False, "why": ["やる仕事が無い"]}
     _log(f"開始: {job['title']}（{job['source']}）")
     t0 = time.time()
