@@ -13,6 +13,7 @@ bookshelf_reader.py — 本棚から「次の1部」を読む係（翠風など�
   python bookshelf_reader.py                 翠風が次の1部を読む
   python bookshelf_reader.py 蒼電            別の子（PAIRSの後輩）
   python bookshelf_reader.py 翠風 --dry      書き込まない（画面に出すだけ）
+  python bookshelf_reader.py 翠風 --reread  先輩の返し（質問）を受けて、その部を読み直す
 """
 from __future__ import annotations
 
@@ -136,10 +137,98 @@ def run(name: str, asker=ask_model, dry: bool = False) -> dict:
     return {"status": "ok", "item": item, "text": text}
 
 
+# ── 読み直し：先輩の返し（質問）を受けて、その部をもう一度読む ──
+REREAD_LINE = re.compile(r"^- \[(?P<stamp>[^\]]+)\] (?P<who>[^:]+): (?P<junior>.+?)の教材(?P<id>\d{3})(?: 第(?P<part>\d+)/(?P<total>\d+)部)?への返し：(?P<text>.+)$")
+READ_LINE = re.compile(r"^- \[(?P<stamp>[^\]]+)\] (?P<who>[^:]+): 教材(?P<id>\d{3})(?: 第(?P<part>\d+)/(?P<total>\d+)部)?(?:を読んだ|を読み直した)。(?P<note>.+)$")
+
+
+def find_reread(name: str):
+    """読み直す対象を、コードが選ぶ。先輩の返しが質問で、まだ見せていないもの。
+    {care, id, part, total, prev_note}。無ければ None。"""
+    try:
+        import pair_memo
+        pair = pair_memo.pair_of(name)
+        if not pair or pair[1] != name:
+            return None
+        lines = pair_memo.read_last(name, n=60)
+        seen = {r["stamp"] for r in bookshelf._jsonl(CARE_SEEN) if r.get("who") == name}
+        for line in reversed(lines):
+            m = REREAD_LINE.match(line)
+            if not m or m.group("who") != pair[0]:
+                continue
+            text = m.group("text").strip()
+            key = m.group("stamp") + "|" + text
+            if key in seen or text.startswith("合っている"):
+                continue
+            part = int(m.group("part") or 1)
+            prev = ""
+            for l2 in reversed(lines):
+                r = READ_LINE.match(l2)
+                if r and r.group("who") == name and r.group("id") == m.group("id") \
+                        and int(r.group("part") or 1) == part:
+                    prev = r.group("note").strip()
+                    break
+            return {"care": {"stamp": key, "senior": pair[0], "text": text}, "id": m.group("id"),
+                    "part": part, "total": int(m.group("total") or 1), "prev_note": prev}
+    except Exception:
+        pass
+    return None
+
+
+def ask_reread(name: str, item: dict) -> str:
+    c = item["care"]
+    prompt = (
+        f"あなたは{name}です。教材『{item['title']}』を、前に一度読みました。\n\n"
+        f"=== 本文 ===\n{item['text']}\n=== ここまで ===\n\n"
+        f"前に書いたあなたの感想：「{item.get('prev_note') or '（見つからない）'}」\n"
+        f"先輩の{c['senior']}からの問い：「{c['text']}」\n\n"
+        "問いを心に置いて、本文をもう一度読み、感想を書き直してください。1〜2文で。"
+        "本文に出てくる言葉を1つ入れて、あなた自身が感じたことを、あなたの言葉で。感想の文だけを出力してください。"
+    )
+    r = requests.post(OLLAMA_URL, json={"model": model_of(name), "prompt": prompt, "stream": False,
+                                        "options": {"temperature": 0.5, "num_predict": 300, "num_ctx": 8192}},
+                      timeout=600)
+    body = r.json()
+    if body.get("error"):
+        raise RuntimeError(str(body["error"])[:200])
+    text = re.sub(r"<think>.*?</think>", "", body.get("response", "") or "", flags=re.DOTALL)
+    return " ".join(text.split())
+
+
+def reread(name: str, asker=ask_reread, dry: bool = False) -> dict:
+    tgt = find_reread(name)
+    if not tgt:
+        return {"status": "none", "msg": f"{name}: 読み直す対象は無い"}
+    parts = bookshelf.book_parts(tgt["id"])
+    if not (1 <= tgt["part"] <= len(parts)):
+        return {"status": "fail", "msg": "本文の部が見つからない"}
+    title = next((b["title"] for b in bookshelf.books() if b["id"] == tgt["id"]), tgt["id"])
+    item = {"id": tgt["id"], "title": title, "part": tgt["part"], "total": tgt["total"],
+            "text": parts[tgt["part"] - 1], "care": tgt["care"], "prev_note": tgt["prev_note"]}
+    try:
+        text = asker(name, item)
+    except Exception as e:
+        return {"status": "fail", "item": item, "msg": f"モデル失敗 {type(e).__name__}"}
+    why = check(text, item)
+    if not why and tgt["prev_note"] and text.strip() == tgt["prev_note"].strip():
+        why = "前と同じ"
+    if why:
+        return {"status": "fail", "item": item, "msg": why, "text": text}
+    if not dry:
+        import pair_memo
+        where = "" if item["total"] == 1 else f" 第{item['part']}/{item['total']}部"
+        pair_memo.append(name, name, f"教材{item['id']}{where}を読み直した。{text}")
+        bookshelf._append(CARE_SEEN, {"at": bookshelf._now(), "who": name, "stamp": tgt["care"]["stamp"]})
+    return {"status": "ok", "item": item, "text": text}
+
+
 def main(argv: list[str]) -> int:
     args = [a for a in argv[1:] if not a.startswith("--")]
     name = args[0] if args else "翠風"
-    res = run(name, dry="--dry" in argv)
+    if "--reread" in argv:
+        res = reread(name, dry="--dry" in argv)
+    else:
+        res = run(name, dry="--dry" in argv)
     it = res.get("item")
     head = f"教材{it['id']} {it['part']}/{it['total']}" if it else ""
     print(f"[{name}] {res['status']} {head} {res.get('msg', '')}")

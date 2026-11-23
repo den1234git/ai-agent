@@ -1445,3 +1445,15 @@ except Exception as e:
     import traceback
     print(f"[PATCH bookshelf FAILED] {e}")
     traceback.print_exc()
+
+
+# === 村の仕事ボード（空き時間にやってもらう仕事を入れる／見る）: jobs_api.py を配線 ===
+# http://127.0.0.1:8765/jobs 。入れられるのは「型」だけ。型にない文章は依頼メモに残るだけで、実行されない。
+try:
+    import jobs_api as _jobsapi
+    app.include_router(_jobsapi.router)
+    print("[PATCH] 仕事ボード /jobs を配線しました")
+except Exception as e:
+    import traceback
+    print(f"[PATCH jobs FAILED] {e}")
+    traceback.print_exc()
