@@ -44,11 +44,40 @@ def model_of(name: str) -> str:
     raise RuntimeError(f"{name} のモデルが分からない")
 
 
+CARE_SEEN = "care_seen.jsonl"
+CARE_LINE = re.compile(r"^- \[(?P<stamp>[^\]]+)\] (?P<who>[^:]+): .+への返し：(?P<text>.+)$")
+
+
+def last_care(name: str):
+    """先輩からの、まだ見せていない最新の返し（質問）を、コードが選ぶ。{stamp, senior, text}。無ければ None。
+    「合っている」だけの返しは、問いではないので渡さない。"""
+    try:
+        import pair_memo
+        pair = pair_memo.pair_of(name)
+        if not pair or pair[1] != name:
+            return None
+        seen = {r["stamp"] for r in bookshelf._jsonl(CARE_SEEN) if r.get("who") == name}   # stamp = 日時|本文（同じ分の返しも区別）
+        for line in reversed(pair_memo.read_last(name, n=40)):
+            m = CARE_LINE.match(line)
+            key = (m.group("stamp") + "|" + m.group("text").strip()) if m else ""
+            if not m or m.group("who") != pair[0] or key in seen:
+                continue
+            if m.group("text").strip().startswith("合っている"):
+                continue
+            return {"stamp": key, "senior": pair[0], "text": m.group("text").strip()}
+    except Exception:
+        pass
+    return None
+
+
 def ask_model(name: str, item: dict) -> str:
+    care = item.get("care")
+    care_txt = (f"\n先輩の{care['senior']}から、前に読んだ感想への問いがありました：「{care['text']}」\n"
+                "この問いも心に置いて読んでください（答えを無理に書かなくてよい）。\n") if care else ""
     where = "" if item["total"] == 1 else f"（全{item['total']}部のうち第{item['part']}部）"
     prompt = (
         f"あなたは{name}です。本棚の教材『{item['title']}』{where}を読みました。\n\n"
-        f"=== 本文 ===\n{item['text']}\n=== ここまで ===\n\n"
+        f"=== 本文 ===\n{item['text']}\n=== ここまで ===\n{care_txt}\n"
         "読んで心に残ったことを、1〜2文の感想で書いてください。感想には、本文に出てくる言葉を1つ入れてください。"
         "あらすじは書かないでください。本文を写さず、あなた自身が感じたことを、あなたの言葉で。"
         "感想の文だけを出力してください。"
@@ -87,6 +116,9 @@ def run(name: str, asker=ask_model, dry: bool = False) -> dict:
     item = bookshelf.next_part_for(name)
     if not item:
         return {"status": "none", "msg": f"{name}: 読む教材はもう無い"}
+    care = last_care(name)
+    if care:
+        item = dict(item, care=care)
     try:
         text = asker(name, item)
     except Exception as e:
@@ -99,6 +131,8 @@ def run(name: str, asker=ask_model, dry: bool = False) -> dict:
         where = "" if item["total"] == 1 else f" 第{item['part']}/{item['total']}部"
         pair_memo.append(name, name, f"教材{item['id']}{where}を読んだ。{text}")
         bookshelf.finish_part(name, item["id"], item["part"], item["total"])
+        if item.get("care"):
+            bookshelf._append(CARE_SEEN, {"at": bookshelf._now(), "who": name, "stamp": item["care"]["stamp"]})
     return {"status": "ok", "item": item, "text": text}
 
 
