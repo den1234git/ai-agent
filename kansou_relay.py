@@ -70,7 +70,8 @@ RESIDENTS = [
     {"id": "qwen3",          "name": "理明", "model": "qwen3:14b"},
     {"id": "llama3_1",       "name": "愛慧", "model": "llama3.1:8b"},
     {"id": "deepseek",       "name": "文爺", "model": "deepseek-r1:32b", "skip_num_ctx": True,
-     "options": {"num_gpu": int(os.environ.get("KANSOU_BUNJI_NUM_GPU", "25"))}},
+     # use_mmap: Windows+CUDA の Ollama は既定で mmap を切り、GPU に載らない約11.5GB を RAM に固定確保して落ちる（2026-11-26 切り分け）
+     "options": {"num_gpu": int(os.environ.get("KANSOU_BUNJI_NUM_GPU", "25")), "use_mmap": True}},
     {"id": "qwen_coder_14b", "name": "錬閃", "model": "qwen2.5-coder:14b"},
     {"id": "lfm_8b",         "name": "否問", "model": "hf.co/LiquidAI/LFM2.5-8B-A1B-GGUF:Q4_K_M"},
     {"id": "granite",        "name": "巌",   "model": "granite-code:8b"},
