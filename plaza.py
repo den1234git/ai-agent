@@ -250,9 +250,9 @@ def main(argv: list[str]) -> int:
         r = visit(argv[2])
         _log(f"{r['resident']}: 未読{r['unread']}件 / 書いた={'はい' if r['wrote'] else 'いいえ'}"
              + (f" / {r['skipped']}" if r["skipped"] else ""))
-        if argv[1] == "turn":
-            import treasure_game
-            treasure_game.log_turn(treasure_game.take_turn(argv[2]))
+        # 宝探しは 21:10 の `treasure_game.py night` が、その晩のペアの1局を通して回す（2026-11-27 本人決定）。
+        # 広場の立ち寄り（visit / turn）では宝探しの手番を進めない。進めると、次の晩の局を先に1手だけ動かしてしまい、
+        # 「1晩に1局」が崩れるため。turn は visit と同じ動き（互換のために残す）。
         return 0          # 広場は本題ではないので、失敗しても rc は 0
     if len(argv) >= 2 and argv[1] == "status":
         s = status()

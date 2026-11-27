@@ -10,9 +10,11 @@ village_daemon.py — Windowsサービスとして常駐するスケジューラ
 毎日 05:00 → yosouya_jobs.py precursor（前震モニタリング）
 毎日 06:00 → yosouya_jobs.py jishin（直近24hのM4以上を余震予測）
 毎日 06:30 → yosouya_jobs.py precursor_resolve（前震の答え合わせ）
+毎日 06:40 → jishin_alert.py（余震予測で震度5以上が出ていたら、ムスビへ Git で知らせる。出ていなければ何もしない）
 毎日 09:00 → village_study.py
 毎日 11:00 → village_pair_task.py（面倒見ペア出動 — senior が先導・junior が追随）
 毎日 12:00 → board_members_post（掲示板出動 1回目）
+毎日 12:10 → meeting_001.py（会議001。実施済みなら何もしない）
 毎日 17:30 → yosouya_jobs.py keiba_resolve（競馬の答え合わせ。外部サイト・ギルドの照合と信頼度更新も）
 毎日 18:00 → board_members_post（掲示板出動 2回目）
 毎日 19:30 → yosouya_jobs.py keiba_resolve（17:30に結果が出てなかった分の拾い直し）
@@ -87,11 +89,17 @@ SCHEDULE = [
     {"hour":  6, "minute":  0, "script": YOSOUYA_JOBS, "args": ["jishin"],            "key": "jishin",
      "timeout": 2 * 3600},
     {"hour":  6, "minute": 30, "script": YOSOUYA_JOBS, "args": ["precursor_resolve"], "key": "precursor_resolve"},
+    # 余震予測で震度5以上が出ていたら、配達リポジトリ（den1234git/la-reports）の reports/alerts/ へ送る。
+    # jishin(06:00) の後ろに並ぶ。出ていなければ数秒で終わる。失敗しても rc=0 で後ろを止めない。
+    {"hour":  6, "minute": 40, "script": "jishin_alert.py", "key": "jishin_alert", "timeout": 600},
     {"hour":  9, "minute":  0, "script": "village_study.py",    "key": "study"},
     # 面倒見ペア: senior が先導投稿 → junior が追随。junior が無効出力なら senior が肩代わり。
     {"hour": 11, "minute":  0, "script": "village_pair_task.py", "key": "pair_task",
      "timeout": 30 * 60},
     {"hour": 12, "minute":  0, "script": BOARD_MEMBERS_SCRIPT,  "key": "board_am"},
+    # 会議001（教材001・全員ブラインド3問）。指示: kyozai/instructions/2026-11-24-meeting-001-go.md
+    # 実施済みなら meeting_001.py は何もせず終わる（meeting_logs の *_meeting001.json が目印）。終わったらこの行は消してよい。
+    {"hour": 12, "minute": 10, "script": "meeting_001.py", "key": "meeting001", "timeout": 2 * 3600},
     {"hour": 17, "minute": 30, "script": YOSOUYA_JOBS, "args": ["keiba_resolve"],     "key": "keiba_resolve"},
     {"hour": 18, "minute":  0, "script": BOARD_MEMBERS_SCRIPT,  "key": "board_pm"},
     {"hour": 19, "minute": 30, "script": YOSOUYA_JOBS, "args": ["keiba_resolve"],     "key": "keiba_resolve2"},
@@ -102,10 +110,15 @@ SCHEDULE = [
     # 番でなければ空振りするだけ（LLMも呼ばない）。手番は treasure_game.py が持つ。
     # ニュース(21:00)が長引いても、ジョブは直列キューに並ぶだけで飛ばない。
     # 設計: docs/宝探し_デーモン組み込み設計_20261123.md
-    {"hour": 21, "minute": 10, "script": "treasure_game.py", "args": ["turn", "翠風"],  "key": "treasure_a1",  "timeout": 600},
+    # 宝探しは「1晩に1局」（2026-11-27）: その晩のペアの局を発見か手数の上限（30手）まで通し、同じ枠で探索者が締める。
+    # 始めた局は途中で切らないので、timeout は長めに取る（試験で11手約13分、上限30手なら約35分）。
+    {"hour": 21, "minute": 10, "script": "treasure_game.py", "args": ["night"],        "key": "treasure_a1",  "timeout": 2 * 3600},
     {"hour": 21, "minute": 13, "script": "plaza.py",         "args": ["turn", "理明"],  "key": "plaza_rimei",  "timeout": 600},
     {"hour": 21, "minute": 22, "script": "plaza.py",         "args": ["visit", "神楽"], "key": "plaza_kagura", "timeout": 600},
     {"hour": 21, "minute": 25, "script": "plaza.py",         "args": ["visit", "愛慧"], "key": "plaza_aie",    "timeout": 600},
+    # 配達（LA→ムスビ）: 固定リストの産物を den1234git/la-reports へ。1日1回、夜の遅い時間（既存の枠は動かさない）。
+    # 会議の記録（meeting_logs）と消防チームの記録（shobo_team）も送る。失敗しても rc=0 で後ろを止めない。
+    {"hour": 22, "minute": 30, "script": "la_deliver.py", "key": "la_deliver", "timeout": 600},
 ]
 
 # 予定時刻からこの分数以内なら実行する（デーモンを昼に起動しても、朝の分をまとめて走らせない）
