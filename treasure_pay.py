@@ -34,6 +34,9 @@ import urllib.parse
 import requests
 
 API_BASE = os.environ.get("BOARD_API_BASE", "https://fnoita-board.mogumogu7la001.workers.dev")
+# 2026-11-27 本人の決定変更：板の口のデプロイは中止、トークンは渡さない。
+# False の間は、台帳に積むことも板へ送ることもしない（コードは残す。再開するときは True にする）。
+ENABLED = False
 AMOUNT = 0.1
 MAX_ATTEMPTS = 30          # 1件あたり、失敗してもこの回数までは手番のたびに試し直す
 # 送り直さない状態は「払い済み」だけ。身分が無い（no_identity）と返った払いも、身分ができれば次の手番で払われるよう
@@ -114,6 +117,8 @@ def _send(kote: str, gid: str, reason: str) -> tuple[str, str]:
 
 def queue(game_id: str, pair_names: list[str], reason: str) -> None:
     """払う予定を台帳に積む（同じ局・同じコテは1回だけ）。"""
+    if not ENABLED:
+        return
     led = _load()
     have = {(p["game"], p["kote"]) for p in led["payments"]}
     for name in pair_names:
@@ -128,6 +133,8 @@ def queue(game_id: str, pair_names: list[str], reason: str) -> None:
 def pay_pending() -> dict:
     """払い済みでないものを送る。何が起きても例外を外に出さない。"""
     out = {"paid": 0, "failed": 0, "no_identity": 0}
+    if not ENABLED:
+        return out
     try:
         led = _load()
         changed = False
@@ -149,6 +156,8 @@ def pay_pending() -> dict:
 
 
 def has_pending() -> bool:
+    if not ENABLED:
+        return False
     return any(p["status"] not in FINAL and p["attempts"] < MAX_ATTEMPTS for p in _load()["payments"])
 
 

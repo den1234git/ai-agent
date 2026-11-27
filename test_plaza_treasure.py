@@ -13,7 +13,9 @@ import treasure_game as tg
 import treasure_pay as tp
 
 sent = []
-tp._send = lambda kote, gid, reason: (sent.append(gid), ("failed", "テストでは板に送らない"))[1]   # 本物の板には送らない
+assert tp.ENABLED is False                      # 本番は払わない（2026-11-27 本人の決定変更）
+tp.ENABLED = True                               # テストでは払いの仕組み自体を確かめるため一時的に有効にする
+tp._send =lambda kote, gid, reason: (sent.append(gid), ("failed", "テストでは板に送らない"))[1]   # 本物の板には送らない
 
 assert str(plaza.ROOT) == _TMP and str(tg.STATE_PATH).startswith(_TMP), "本物の置き場を触らないこと"
 
