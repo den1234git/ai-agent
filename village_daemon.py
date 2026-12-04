@@ -4,7 +4,7 @@ village_daemon.py — Windowsサービスとして常駐するスケジューラ
 毎日 02:30 → yosouya_jobs.py keiba_guild today（外部予想サイトの記録と、競馬ギルドの合議予想。25分で切り上げ）
 毎日 02:55 → la_scripts_sync.py（ムスビの配布棚からスクリプトをコピー。実行はしない）
 毎日 03:00 → honeypot_sync.py（ハニーポットログをローカルに同期）
-毎日 03:00 / 03:05 / 03:10 → free_memo.py turn（神楽・理明・愛慧の自由メモ。神楽は観察日記の直前）
+毎日 03:00 / 03:05 / 03:10 / 03:15 / 03:50 → free_memo.py turn（自由メモ。14体一斉配布 2026-12-02。神楽は観察日記の直前、錬閃も 03:20 の日記の前。残りは 03:50 に小さい順→文爺）
 毎日 03:00 / 03:20 / 03:40 → kagura_nightly.py（神楽・錬閃・文爺の観察日記）
 毎日 04:00 → yosouya_jobs.py keiba_predict today（当日ぶんの競馬を予想。開催が無ければ何もしない）
 毎日 05:00 → yosouya_jobs.py precursor（前震モニタリング）
@@ -14,12 +14,13 @@ village_daemon.py — Windowsサービスとして常駐するスケジューラ
 毎日 09:00 → village_study.py
 毎日 11:00 → village_pair_task.py（面倒見ペア出動 — senior が先導・junior が追随）
 毎日 12:00 → board_members_post（掲示板出動 1回目）
-毎日 12:10 → meeting_001.py（会議001。実施済みなら何もしない）
+毎日 12:10 → meeting_002.py（会議002。実施済みなら何もしない）
 毎日 17:30 → yosouya_jobs.py keiba_resolve（競馬の答え合わせ。外部サイト・ギルドの照合と信頼度更新も）
 毎日 18:00 → board_members_post（掲示板出動 2回目）
 毎日 19:30 → yosouya_jobs.py keiba_resolve（17:30に結果が出てなかった分の拾い直し）
 毎日 21:00 → board_news_cycle.py
 毎日 22:00 → yosouya_jobs.py jishin_resolve（余震予測の答え合わせ）
+毎週水曜 23:00 → exam34_weekly.py（村のモデル試験3・4。全員に道具なしで解かせて解答を記録する。採点はムスビ側。打ち切り 02:00）
 
 空き時間の仕事: 10分おきに、待ち行列が空のときだけ「空き判定→仕事を1つ」を行列の中で走らせる（idle_runner.tick）。
   人間が操作中・ゲーム中・次の固定枠が近い、のときは何もしない。止めるときは F:\\kagura\\idle\\idle_off.flag を置く。
@@ -81,6 +82,30 @@ SCHEDULE = [
      "key": "kagura_nightly_rensen", "timeout": 3600},   # 錬閃の観察日記(qwen2.5-coder:14b)
     {"hour":  3, "minute": 40, "script": r"F:\kagura\kagura_nightly.py", "abs": True, "args": ["deepseek-r1-32b"],
      "key": "kagura_nightly_bunji", "timeout": 3600},   # 文爺の観察日記(deepseek-r1:32b)
+    # 自由メモ：残りの11体（2026-12-02 に14体一斉配布）。同じ時刻に並べて、直列の行列で小さい順→文爺の順に走る。
+    # 神楽・理明・愛慧は 03:00〜03:10 の枠のまま。文爺（32B）は 1 回に数分〜十数分かかるので timeout を長く取る。
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "星月"], "key": "free_memo_hoshizuki",
+     "timeout": 300},
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "磐礎"], "key": "free_memo_iwao_base",
+     "timeout": 300},
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "青空"], "key": "free_memo_aozora",
+     "timeout": 300},
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "翠風"], "key": "free_memo_suifu",
+     "timeout": 300},
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "蒼電"], "key": "free_memo_soden",
+     "timeout": 300},
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "銀風"], "key": "free_memo_ginpu",
+     "timeout": 300},
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "否問"], "key": "free_memo_hitoi",
+     "timeout": 300},
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "夕凪"], "key": "free_memo_yuunagi",
+     "timeout": 300},
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "巌"], "key": "free_memo_iwao",
+     "timeout": 300},
+    {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "文爺"], "key": "free_memo_bunji",
+     "timeout": 1500},
+    {"hour":  3, "minute": 15, "script": "free_memo.py", "args": ["turn", "錬閃"], "key": "free_memo_rensen",
+     "timeout": 300},   # 錬閃は日記(03:20)の前に自分の番
     # 競馬は当日の朝に当日ぶんを予想する（開催のない日は数秒で終わる）。
     # 36レースで1〜3時間かかるので、開催日は 5:00/6:00/6:30 の地震ジョブがこの後ろで待つことがある。
     {"hour":  4, "minute":  0, "script": YOSOUYA_JOBS, "args": ["keiba_predict", "today"], "key": "keiba_predict",
@@ -98,8 +123,8 @@ SCHEDULE = [
      "timeout": 30 * 60},
     {"hour": 12, "minute":  0, "script": BOARD_MEMBERS_SCRIPT,  "key": "board_am"},
     # 会議001（教材001・全員ブラインド3問）。指示: kyozai/instructions/2026-11-24-meeting-001-go.md
-    # 実施済みなら meeting_001.py は何もせず終わる（meeting_logs の *_meeting001.json が目印）。終わったらこの行は消してよい。
-    {"hour": 12, "minute": 10, "script": "meeting_001.py", "key": "meeting001", "timeout": 2 * 3600},
+    # 実施済みなら meeting_002.py は何もせず終わる（meeting_logs の *_meeting002.json が目印）。終わったらこの行は消してよい。
+    {"hour": 12, "minute": 10, "script": "meeting_002.py", "key": "meeting002", "timeout": 2 * 3600},
     {"hour": 17, "minute": 30, "script": YOSOUYA_JOBS, "args": ["keiba_resolve"],     "key": "keiba_resolve"},
     {"hour": 18, "minute":  0, "script": BOARD_MEMBERS_SCRIPT,  "key": "board_pm"},
     {"hour": 19, "minute": 30, "script": YOSOUYA_JOBS, "args": ["keiba_resolve"],     "key": "keiba_resolve2"},
@@ -119,6 +144,11 @@ SCHEDULE = [
     # 配達（LA→ムスビ）: 固定リストの産物を den1234git/la-reports へ。1日1回、夜の遅い時間（既存の枠は動かさない）。
     # 会議の記録（meeting_logs）と消防チームの記録（shobo_team）も送る。失敗しても rc=0 で後ろを止めない。
     {"hour": 22, "minute": 30, "script": "la_deliver.py", "key": "la_deliver", "timeout": 600},
+    # 村のモデル試験3（書き写し）・4（読み取り）の週次実行。水曜だけ（weekday=2）。道具なしで全員に解かせて解答を記録するだけ（採点は鍵のあるムスビ側）。
+    # 22:30 の配達の後ろ。先行（宝探しなど）が長引いて 0:00 を過ぎてから始まる週は、走らせずに記録だけ残す。打ち切りは 02:00（競馬ギルド 02:30 の前）。
+    # 解答は exam34_weekly/<日付>/ へ。木曜 22:30 の配達で reports/exam34/ へ届く。
+    {"hour": 23, "minute": 0, "weekday": 2, "script": "exam34_weekly.py", "key": "exam34_weekly",
+     "timeout": 3 * 3600 + 600},
 ]
 
 # 予定時刻からこの分数以内なら実行する（デーモンを昼に起動しても、朝の分をまとめて走らせない）
@@ -169,6 +199,8 @@ def due_jobs(now: datetime.datetime, ran_today: dict) -> list:
         key = job["key"]
         if ran_today.get(key) == today:
             continue
+        if "weekday" in job and now.weekday() != job["weekday"]:   # 曜日つきの枠（月0〜日6）。無ければ毎日
+            continue
         sched = now.replace(hour=job["hour"], minute=job["minute"], second=0, microsecond=0)
         late = (now - sched).total_seconds()
         if 0 <= late < GRACE_MINUTES * 60:
@@ -186,8 +218,10 @@ def minutes_to_next_slot(now: datetime.datetime):
     """いまから、次の固定枠の開始までの分数（SCHEDULE から計算）。"""
     best = None
     for job in SCHEDULE:
-        for add in (0, 1):
+        for add in range(0, 8 if "weekday" in job else 2):
             t = now.replace(hour=job["hour"], minute=job["minute"], second=0, microsecond=0) + datetime.timedelta(days=add)
+            if "weekday" in job and t.weekday() != job["weekday"]:
+                continue
             if t > now:
                 m = (t - now).total_seconds() / 60.0
                 best = m if best is None else min(best, m)
