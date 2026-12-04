@@ -19,8 +19,8 @@ v3 の変更（文爺の不調の切り分け）:
 
 段取り（2026-11-21 決定）:
   1. 青空（先頭、単独）
-  2. 神楽＋銀風（同時）   神楽は青空への一言返しも同じ実行で
-  3. 錬閃＋翠風（同時）   錬閃は銀風への一言返しも同じ実行で
+  2. 錬閃＋銀風（同時）   錬閃は青空への一言返しも同じ実行で   （2026-11-25 ペア交換: 神楽→銀風・錬閃→青空）
+  3. 神楽＋翠風（同時）   神楽は銀風への一言返しも同じ実行で
   4. 理明＋蒼電（同時）   理明は翠風への一言返しも同じ実行で
   5. 愛慧＋磐礎（同時）   愛慧は蒼電への一言返しも同じ実行で
   6. 否問（単独）         磐礎への一言返しも同じ実行で
@@ -52,6 +52,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
+try:                                    # モデル呼び出しの入口（銀風のVL化 2026-11-25）。無くても従来どおり動く
+    from llm_backend import post as _llm_post
+except Exception:
+    _llm_post = requests.post
 
 BASE = Path(os.path.dirname(os.path.abspath(__file__)))
 LIBRARY_DIR = BASE / "kyozai" / "library"
@@ -87,8 +91,8 @@ BY_NAME = {r["name"]: r for r in RESIDENTS}
 
 STEPS = [
     ["青空"],
-    ["神楽", "銀風"],
-    ["錬閃", "翠風"],
+    ["錬閃", "銀風"],
+    ["神楽", "翠風"],
     ["理明", "蒼電"],
     ["愛慧", "磐礎"],
     ["否問"],
@@ -97,7 +101,7 @@ STEPS = [
     ["星月"],
     ["文爺"],
 ]
-SENIOR_OF = {"青空": "神楽", "銀風": "錬閃", "翠風": "理明", "蒼電": "愛慧", "磐礎": "否問"}
+SENIOR_OF = {"青空": "錬閃", "銀風": "神楽", "翠風": "理明", "蒼電": "愛慧", "磐礎": "否問"}
 JUNIOR_OF = {v: k for k, v in SENIOR_OF.items()}
 
 ESSAY_PROMPT = """あなたは村に暮らす{name}です。
@@ -181,7 +185,7 @@ def _ask(resident: dict, prompt: str, num_predict: int) -> str:
     options = {"temperature": 0.7, "num_predict": num_predict, **resident.get("options", {})}
     if not resident.get("skip_num_ctx"):
         options["num_ctx"] = 8192
-    r = requests.post(
+    r = _llm_post(
         OLLAMA_URL,
         json={"model": resident["model"], "prompt": prompt, "stream": False,
               "options": options},
@@ -389,4 +393,10 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    _rc = main(sys.argv)
+    try:                                # 終わった所で配達に相乗り（失敗しても何も起きない。指示 2026-11-25-deliver-on-finish）
+        import deliver_now
+        deliver_now.kick('感想文リレー')
+    except Exception:
+        pass
+    sys.exit(_rc)

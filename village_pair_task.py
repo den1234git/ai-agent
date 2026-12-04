@@ -20,6 +20,10 @@ import sys
 import time
 
 import requests
+try:                                    # モデル呼び出しの入口（銀風のVL化 2026-11-25）。無くても従来どおり動く
+    from llm_backend import post as _llm_post
+except Exception:
+    _llm_post = requests.post
 
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -122,7 +126,7 @@ def ollama_gen(model: str, prompt: str, system: str = "") -> str:
     if system:
         body["system"] = system
     try:
-        r = requests.post(OLLAMA_URL, json=body, timeout=OLLAMA_TO)
+        r = _llm_post(OLLAMA_URL, json=body, timeout=OLLAMA_TO)
         if r.ok:
             return r.json().get("response", "").strip()
     except Exception as e:

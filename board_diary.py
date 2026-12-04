@@ -20,6 +20,10 @@ import os
 import datetime
 import re
 import requests
+try:                                    # モデル呼び出しの入口（銀風のVL化 2026-11-25）。無くても従来どおり動く
+    from llm_backend import post as _llm_post
+except Exception:
+    _llm_post = requests.post
 
 from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -193,7 +197,7 @@ def _generate_diary_text(kote: str, model: str, context: str = "") -> str:
         f"日記:"
     )
     try:
-        r = requests.post(OLLAMA_URL, json={
+        r = _llm_post(OLLAMA_URL, json={
             "model":  model,
             "prompt": prompt,
             "stream": False,

@@ -42,10 +42,16 @@ TEMPLATES = {
                   "params": {"who": JUNIORS}, "timeout": 900, "ok_marker": "] ok", "min_idle_min": 0},
     "care":      {"title": "先輩が、後輩の読みに返す", "script": "bookshelf_care.py",
                   "params": {"who": SENIORS}, "timeout": 900, "ok_marker": "] ok", "min_idle_min": 0},
+    "check":     {"title": "否問が、覚え書き候補を本文と照合する", "script": "bookshelf_check.py",
+                  "params": {}, "timeout": 600, "ok_marker": "] ok", "min_idle_min": 0},
     "count":     {"title": "磐礎が、本棚を数えて報告する", "script": "bookshelf_report.py",
                   "params": {}, "timeout": 600, "ok_marker": "", "min_idle_min": 0},
     "seisaku":   {"title": "制作チームが、ゲームを1本作る", "script": "seisaku_auto.py",
                   "params": {}, "timeout": 3600, "ok_marker": "", "min_idle_min": 45},
+    "shobo":     {"title": "消防チーム（銀風＋神楽）が、点検票の確認の試運転を1回", "script": "shobo_team.py",
+                  "params": {}, "timeout": 1800, "ok_marker": "] ok", "min_idle_min": 15},
+    "shobo_odai": {"title": "消防チーム（銀風）が、ムスビのお題を1つ解く", "script": "shobo_team.py",
+                  "params": {}, "timeout": 1200, "ok_marker": "] ok", "min_idle_min": 15},
     "kansou":    {"title": "感想文リレー（教材番号を指定）", "script": "kansou_relay.py",
                   "params": {"story": "3桁の教材番号（例 004）"}, "timeout": 7200, "ok_marker": "", "min_idle_min": 60},
 }
@@ -63,8 +69,12 @@ def command_for(template: str, params: dict):
         return (t["script"], [p["who"], "--reread"]) if p.get("who") in JUNIORS else None
     if template == "care":
         return (t["script"], [p["who"]]) if p.get("who") in SENIORS else None
-    if template in ("count", "seisaku"):
+    if template in ("count", "seisaku", "check"):
         return (t["script"], [])
+    if template == "shobo":
+        return (t["script"], ["trial"])
+    if template == "shobo_odai":
+        return (t["script"], ["odai"])
     if template == "kansou":
         s = str(p.get("story", ""))
         return (t["script"], ["--story", s]) if re.fullmatch(r"\d{3}", s) else None
@@ -87,6 +97,21 @@ def _pre_read():
     return bookshelf.next_part_for("翠風") is not None
 
 
+def _pre_check():
+    import bookshelf_check
+    return bookshelf_check.find_target() is not None
+
+
+def _pre_shobo():
+    import shobo_team
+    return shobo_team.trial_due()
+
+
+def _pre_shobo_odai():
+    import shobo_team
+    return len(shobo_team.odai_pending()) > 0
+
+
 def _pre_kansou():
     return _new_story() is not None
 
@@ -106,12 +131,21 @@ def _new_story():
 
 STANDING = [
     # id, 題, 優先, 型, 引数, 間隔(分), 1日の上限, 前提条件
+    # 消防チームは、常設の仕事の中でいちばん先（2026-11-25 本人決定: 空き時間は消防が優先）。
+    # 人間が入れた依頼（queue）は、これより先に走る。試運転が目標回数に達したら、自然に出なくなる。
+    # ムスビの出したお題（mura-kyozai の shobo-team/odai-NNN.md）の未回答は、自前の試運転より先。
+    {"id": "shobo_odai",   "title": "消防チームがムスビのお題を解く", "prio": 4,  "template": "shobo_odai", "params": {},
+     "cooldown_min": 30,   "max_per_day": 3, "pre": _pre_shobo_odai},
+    {"id": "shobo_trial",  "title": "消防チームが点検票の確認の試運転をする", "prio": 5,  "template": "shobo",     "params": {},
+     "cooldown_min": 30,   "max_per_day": 4, "pre": _pre_shobo},
     {"id": "care_rimei",   "title": "理明が翠風の読みに返す",     "prio": 10, "template": "care",      "params": {"who": "理明"},
      "cooldown_min": 30,   "max_per_day": 6, "pre": _pre_care},
     {"id": "reread_suihu", "title": "翠風が先輩の返しを受けて読み直す", "prio": 11, "template": "reread", "params": {"who": "翠風"},
      "cooldown_min": 30,   "max_per_day": 6, "pre": _pre_reread},
     {"id": "read_suihu",   "title": "翠風が次の1部を読む",         "prio": 12, "template": "read_next", "params": {"who": "翠風"},
      "cooldown_min": 60,   "max_per_day": 3, "pre": _pre_read},
+    {"id": "check_hitoi",  "title": "否問が覚え書き候補を本文と照合する", "prio": 20, "template": "check",  "params": {},
+     "cooldown_min": 30,   "max_per_day": 6, "pre": _pre_check},
     {"id": "count_iwamoto", "title": "磐礎が本棚を数えて報告する", "prio": 30, "template": "count",     "params": {},
      "cooldown_min": 1440, "max_per_day": 1, "pre": lambda: True},
     {"id": "seisaku_extra", "title": "制作チームがゲームを1本作る", "prio": 40, "template": "seisaku",   "params": {},

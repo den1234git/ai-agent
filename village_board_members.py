@@ -28,6 +28,10 @@ import sys
 import time
 
 import requests
+try:                                    # モデル呼び出しの入口（銀風のVL化 2026-11-25）。無くても従来どおり動く
+    from llm_backend import post as _llm_post
+except Exception:
+    _llm_post = requests.post
 
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -126,7 +130,7 @@ def save_daily(d: dict):
 # ── Ollama ────────────────────────────────────────────────────
 def generate(model: str, prompt: str, system: str, timeout: int = 90) -> str:
     try:
-        r = requests.post(OLLAMA_URL, json={
+        r = _llm_post(OLLAMA_URL, json={
             "model": model,
             "prompt": f"[SYSTEM]\n{system}\n[USER]\n{prompt}\n[ASSISTANT]\n",
             "stream": False,

@@ -10,12 +10,6 @@ os.environ["PLAZA_ROOT"] = _TMP
 os.environ["FREE_MEMO_ROOT"] = os.path.join(_TMP, "free_memo")
 import plaza
 import treasure_game as tg
-import treasure_pay as tp
-
-sent = []
-assert tp.ENABLED is False                      # 本番は払わない（2026-11-27 本人の決定変更）
-tp.ENABLED = True                               # テストでは払いの仕組み自体を確かめるため一時的に有効にする
-tp._send =lambda kote, gid, reason: (sent.append(gid), ("failed", "テストでは板に送らない"))[1]   # 本物の板には送らない
 
 assert str(plaza.ROOT) == _TMP and str(tg.STATE_PATH).startswith(_TMP), "本物の置き場を触らないこと"
 
@@ -231,37 +225,8 @@ def test_game():
     assert tg.fm.MemoBook("神楽").dig() == [] and tg.fm.MemoBook("翠風").dig() == []
     c = tg.closing_stats()
     assert c == {"attempts": 3, "complete": 1, "complete_first_try": 0, "handoffs": 1}
-    # 払い: 引き継ぎ完了で、ペア2人（神楽・愛慧）に各 0.1。板の口はテストでは偽物（_send を差し替え）
-    led = {p["kote"]: p for p in tp.status()}
-    assert set(led) == {"[村]神楽", "[村]愛慧"} and all(p["amount"] == 0.1 for p in led.values())
-    assert all(p["status"] == "failed" for p in led.values()) and r["pay"]["failed"] == 2   # 1回目は板が落ちていた
-    assert sent == [] or True
     assert "宝探しのお使いを終えた" not in json.dumps(r, ensure_ascii=False)          # 戻り値にメモの中身を入れない
-
-    # 失敗した払いは、次の手番（だれの番でなくても）のついでに送り直す。板の側は grant_id で二重に足さない
-    board = {}
-    def fake_send(kote, gid, reason):
-        sent.append(gid)
-        if kote == "[村]翠風":
-            return "no_identity", "x"
-        if gid in board:
-            return "paid", "already"
-        board[gid] = 0.1
-        return "paid", "ok"
-    tp._send = fake_send
-    assert tg.take_turn("神楽", says("x"))["pay_retry"] == {"paid": 2, "failed": 0, "no_identity": 0}
-    assert all(p["status"] == "paid" and p["attempts"] == 2 for p in tp.status())
-    n = len(sent)
-    tg.take_turn("神楽", says("x")); tg.take_turn("愛慧", says("x"))
-    assert len(sent) == n                                                             # 払い済みには二度と送らない
-    tp.queue(gid, ["神楽", "愛慧"], "again")                                         # 同じ局を積み直しても増えない
-    assert len(tp.status()) == 2
-    tp.queue("t-x", ["翠風"], "test")                                                # 板に身分が無い子は作らず残す
-    tp.pay_pending()
-    assert [p["status"] for p in tp.status() if p["name"] == "翠風"] == ["no_identity"]
-    tp._send = lambda kote, gid, reason: (sent.append(gid), ("paid", "ok"))[1]      # 身分ができたら次で払われる
-    tp.pay_pending()
-    assert [p["status"] for p in tp.status() if p["name"] == "翠風"] == ["paid"] and not tp.has_pending()
+    assert "pay" not in r                                                             # トークンの払いは取りやめ
 
     # 次の組（理明→翠風）が終われば、また 神楽→愛慧 に戻る
     st["phase"], st["turn"] = "done", "explorer"

@@ -22,6 +22,10 @@ import re
 import sys
 
 import requests
+try:                                    # モデル呼び出しの入口（銀風のVL化 2026-11-25）。無くても従来どおり動く
+    from llm_backend import post as _llm_post
+except Exception:
+    _llm_post = requests.post
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -83,7 +87,7 @@ def ask_model(name: str, item: dict) -> str:
         "あらすじは書かないでください。本文を写さず、あなた自身が感じたことを、あなたの言葉で。"
         "感想の文だけを出力してください。"
     )
-    r = requests.post(OLLAMA_URL, json={"model": model_of(name), "prompt": prompt, "stream": False,
+    r = _llm_post(OLLAMA_URL, json={"model": model_of(name), "prompt": prompt, "stream": False,
                                         "options": {"temperature": 0.5, "num_predict": 300,
                                                     "num_ctx": 8192}}, timeout=600)
     body = r.json()
@@ -185,7 +189,7 @@ def ask_reread(name: str, item: dict) -> str:
         "問いを心に置いて、本文をもう一度読み、感想を書き直してください。1〜2文で。"
         "本文に出てくる言葉を1つ入れて、あなた自身が感じたことを、あなたの言葉で。感想の文だけを出力してください。"
     )
-    r = requests.post(OLLAMA_URL, json={"model": model_of(name), "prompt": prompt, "stream": False,
+    r = _llm_post(OLLAMA_URL, json={"model": model_of(name), "prompt": prompt, "stream": False,
                                         "options": {"temperature": 0.5, "num_predict": 300, "num_ctx": 8192}},
                       timeout=600)
     body = r.json()

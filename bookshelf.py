@@ -19,7 +19,8 @@ la_deliver（配達）の対象にしない。
 
 コマンド（本人・ムスビ用）:
   python bookshelf.py list              棚の一覧と、誰がどれを読んだか
-  python bookshelf.py pending           承認待ちの覚え書き
+  python bookshelf.py propose 001 「文」 覚え書きの候補を、承認待ちに入れる（引用符で囲む）
+  python bookshelf.py pending           承認待ちの覚え書き（否問の事実チェックの結果つき）
   python bookshelf.py approve N         N番を承認して棚に並べる
   python bookshelf.py reject N          N番を取り下げる
   python bookshelf.py notes 003         教材003の覚え書き（承認済み）
@@ -299,6 +300,20 @@ def main(argv: list[str]) -> int:
         for i, r in enumerate(_pending_all(), 1):
             if r.get("status") == "pending":
                 print(f"{i}. [教材{r['id']}] {r['text']}  （{r.get('source') or '出どころ不明'}）")
+                try:  # 否問の事実チェック（コードの照合）。承認するのは人のまま
+                    import bookshelf_check
+                    c = bookshelf_check.get_check(r)
+                    if c:
+                        mark = "本文にあった" if c.get("verdict") == "ok" else "要確認"
+                        print(f"     ↳ 否問の確認［{mark}］{c.get('report', '')}")
+                    else:
+                        print("     ↳ 否問の確認：まだ")
+                except Exception:
+                    pass
+        return 0
+    if cmd == "propose" and len(argv) > 3:
+        ok = propose_note(argv[2], argv[3], source="人が提案")
+        print("承認待ちに入れた" if ok else "入れられなかった（教材番号か本文を確認）")
         return 0
     if cmd in ("approve", "reject") and len(argv) > 2 and argv[2].isdigit():
         ok = (approve if cmd == "approve" else reject)(int(argv[2]))

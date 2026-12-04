@@ -19,6 +19,7 @@ pair_memo.py — ペアメモ（ペアごとの共有メモ帳）
 
 使い方（本人・コマンド）:
   python pair_memo.py list
+  python pair_memo.py close-retired    # 解消した組（神楽・青空／錬閃・銀風）のメモを閉じる。1回でよい
   python pair_memo.py show 理明        # 理明・翠風のペアのメモを全部表示（本人の権利。記録は残さない）
 """
 from __future__ import annotations
@@ -42,7 +43,14 @@ try:
     _PAIR_LIST = [(p["senior_name"], p["junior_name"]) for p in _PAIRS]
 except Exception:
     _PAIR_LIST = [("理明", "翠風"), ("愛慧", "蒼電"), ("否問", "磐礎"),
-                  ("神楽", "青空"), ("錬閃", "銀風")]
+                  ("神楽", "銀風"), ("錬閃", "青空")]      # 2026-11-25 にペア交換
+
+
+# 解消した組（2026-11-25のペア交換まで）。メモは消さず、閉じて残す。
+try:
+    from village_pairs import RETIRED_PAIRS as _RETIRED
+except Exception:
+    _RETIRED = [("神楽", "青空"), ("錬閃", "銀風")]
 
 
 def _now() -> str:
@@ -121,6 +129,22 @@ def open_by_elder(who: str, reason: str) -> list[str]:
     return _lines(pair)
 
 
+def close_retired() -> list[str]:
+    """解消した組のメモの末尾に「閉じた」の行を足す（元の行は残す。もう一度呼んでも二重には足さない）。"""
+    done = []
+    for pair in _RETIRED:
+        p = _path(pair)
+        if not p.exists():
+            continue
+        if any("【閉じる】" in l for l in p.read_text(encoding="utf-8").splitlines()):
+            continue
+        with open(p, "a", encoding="utf-8", newline="\n") as f:
+            f.write(f"\n- [{_now()}] 【閉じる】2026-11-25 のペア交換で、{pair[0]}・{pair[1]}の組は解消した。"
+                    "このメモは消さずに残す。これ以降は追記しない。\n")
+        done.append(f"{pair[0]}・{pair[1]}")
+    return done
+
+
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "list":
         print(f"置き場所: {MEMO_DIR}")
@@ -129,6 +153,10 @@ def main(argv: list[str]) -> int:
             print(f"  {s}・{j}: {n}行")
         if (MEMO_DIR / OPEN_LOG).exists():
             print("文爺の開封の記録あり:", MEMO_DIR / OPEN_LOG)
+        return 0
+    if len(argv) >= 2 and argv[1] == "close-retired":
+        d = close_retired()
+        print("閉じた: " + "、".join(d) if d else "閉じるものは無かった（無いか、すでに閉じてある）")
         return 0
     if len(argv) >= 3 and argv[1] == "show":
         pair = pair_of(argv[2])

@@ -22,6 +22,10 @@ import re
 import sys
 
 import requests
+try:                                    # モデル呼び出しの入口（銀風のVL化 2026-11-25）。無くても従来どおり動く
+    from llm_backend import post as _llm_post
+except Exception:
+    _llm_post = requests.post
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -69,7 +73,7 @@ def ask_model(senior: str, tgt: dict, text: str) -> str:
     )
     opts = {"temperature": 0.4, "num_predict": NUM_PREDICT, "num_ctx": 8192}
     for k in (1, 2):
-        r = requests.post(OLLAMA_URL, json={"model": bookshelf_reader.model_of(senior), "prompt": prompt,
+        r = _llm_post(OLLAMA_URL, json={"model": bookshelf_reader.model_of(senior), "prompt": prompt,
                                             "stream": False, "options": dict(opts, num_predict=NUM_PREDICT * k)},
                           timeout=900)
         body = r.json()

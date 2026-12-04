@@ -605,16 +605,9 @@ def _closing_turn(state: dict, r: dict, ask) -> dict:
     rot["handoffs"] = rot.get("handoffs", 0) + 1
     rot["closings"] = (rot.get("closings", []) + [rec])[-200:]
     _save_rotation(rot)
-    # 4) 引き継ぎが完了したので、ペア2人に各 +0.1⬡（台帳に積んで送る。失敗しても引き継ぎは完了のまま）
-    paid = {}
-    try:
-        import treasure_pay
-        treasure_pay.queue(state["id"], [gd, ex], f"宝探しのお使い完了（{state['id']}）")
-        paid = treasure_pay.pay_pending()
-    except Exception as e:
-        paid = {"error": type(e).__name__}
+    # お使い完了のトークンの払いは取りやめ（2026-11-27 本人決定）。記録は本人の自由メモの1行で足りる。
     return {"did": "closing", "closed": True, "next": f"{_name(g2)}→{_name(e2)}", "memo": memo_ok,
-            "filled": f"{len(filled)}/{len(CLOSING_FIELDS)}", "reasked": len(reasked), "pay": paid}
+            "filled": f"{len(filled)}/{len(CLOSING_FIELDS)}", "reasked": len(reasked)}
 
 
 def closing_stats() -> dict:
@@ -762,14 +755,6 @@ def take_turn(resident_key: str, ask=fm._ask) -> dict:
         res["skipped"] = f"失敗: {type(e).__name__}: {str(e)[:120]}"
     finally:
         if locked:
-            # 払い残し（板の口が無かった・通信失敗など）があれば、手番のついでに送り直す（鍵の中なので2重には送らない）
-            if res.get("did") != "closing":
-                try:
-                    import treasure_pay
-                    if treasure_pay.has_pending():
-                        res["pay_retry"] = treasure_pay.pay_pending()
-                except Exception:
-                    pass
             _unlock()
     return res
 
@@ -827,12 +812,6 @@ def run_night(ask=fm._ask) -> dict:
         res["ok"] = False
         res["skipped"] = f"失敗: {type(e).__name__}: {str(e)[:120]}"
     finally:
-        try:
-            import treasure_pay
-            if treasure_pay.has_pending():
-                res["pay_retry"] = treasure_pay.pay_pending()
-        except Exception:
-            pass
         _unlock()
     return res
 
