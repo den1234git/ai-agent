@@ -32,3 +32,20 @@ backups/
 _deleted_backup/
 # ムスビの配布棚のクローン（la_scripts_sync.py が作る）
 la-scripts-clone/
+
+# 実行時に作られる状態・ログ・取得物（2026-12-04 追加。追跡済みのファイルには効かない）
+honeypot_sync_state.json
+jishin_alert_state.json
+kyozai_sync_state.json
+la_deliver_state.json
+pair_task_daily.json
+tavily_usage.json
+vl_server.owner
+vl_server.pid
+loop_logs/
+translate_models/
+translate_out/
+exam34_weekly_test/
+meeting_logs/*_work/
+la_deliver_local_*.patch
+*_repo/
