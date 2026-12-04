@@ -1,0 +1,10 @@
+{
+  "_説明": "gpu_lock.py の家ごとの設定の見本。使うときは gpu_box.json という名前で写して書き換える。無ければ gpu_lock.py の既定値で動く。",
+  "ollama_url": "http://127.0.0.1:11434",
+  "llama_swap_url": "http://127.0.0.1:8090",
+  "shared_wait_sec": 1800,
+  "exclusive_wait_sec": 600,
+  "unload_settle_sec": 30,
+  "unload_order": ["granite", "qwen3:14b", "deepseek-r1:32b", "lfm_1b"],
+  "never_unload": []
+}

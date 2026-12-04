@@ -1,0 +1,149 @@
+--- ../llm_backend.py	2026-11-26 22:58:16.613780200 +0900
++++ llm_backend.after.py	2026-11-30 22:18:18.419312700 +0900
+@@ -26,6 +26,14 @@
+   - 立てた処理が途中で殺されて残った場合は、次に使った処理が持ち主を引き継いで、終わるときに止める。
+   - 手で立てたもの（vl_start.bat）は、vl_stop.bat で止めるまで残る。
+ 
++llama-swap 経由（2026-12-01 以降の予定。backends の "type": "llama_swap"）:
++  - llama-server を立てない・止めない・持ち主を持たない。llama-swap の入口（url）に swap_model の名前で頼むだけ。
++    出し入れ（立てる・ttl でおろす・頭の入れ替え）は llama-swap がする。
++  - 頭の呼び出しは全部（Ollama 行きも）gpu_box/gpu_lock.py の順番（shared）に入る。重い道具が GPU を使っている間は待つ。
++  - "vram_mib" を書いた頭は、まだ乗っていなくて空きが足りない時だけ、順番を exclusive で取り、
++    Ollama の頭を大きい順におろしてから立てる（Ollama の頭が乗ったまま立てるとあふれるため）。
++  - 戻し方: "type" を "llama_server" に戻す（再起動不要）。llama-swap が答えない時は ollama_model で頼み直す。
++
+ 使い方（PowerShell、F:\\ai_agent\\server で）:
+   python llm_backend.py status             設定と、llama-server が立っているか
+   python llm_backend.py start              手で立てる（vl_start.bat から呼ばれる）
+@@ -49,6 +57,12 @@
+ 
+ import requests
+ 
++try:                                         # GPU の順番待ち（無ければ順番なしで今まで通り）
++    sys.path.insert(0, str(Path(__file__).resolve().parent / "gpu_box"))
++    import gpu_lock as _gpu_lock
++except Exception:                            # pragma: no cover
++    _gpu_lock = None
++
+ BASE = Path(__file__).resolve().parent
+ CONFIG_PATH = BASE / "models.json"
+ PID_FILE = BASE / "vl_server.pid"        # llama-server のPID（vl_start/stop.bat と共通。数字だけ）
+@@ -106,7 +120,7 @@
+ 
+ def _find(model: str):
+     for name, b in backends().items():
+-        if (isinstance(b, dict) and b.get("enabled") and b.get("type") == "llama_server"
++        if (isinstance(b, dict) and b.get("enabled") and b.get("type") in ("llama_server", "llama_swap")
+                 and b.get("match_model") == model):
+             return name, b
+     return None
+@@ -201,8 +215,83 @@
+     return _Resp(out)
+ 
+ 
++# ── llama-swap 経由 ────────────────────────────────────────────
++
++def _swap_running(b: dict) -> list:
++    try:
++        r = requests.get(b["url"].rstrip("/") + "/running", timeout=5).json()
++        return [m.get("model") for m in (r.get("running") or [])]
++    except Exception:
++        return []
++
++
++def _needs_room(b: dict) -> bool:
++    """この頭がまだ乗っていなくて、GPU の空きが vram_mib に足りないか。"""
++    need = int(b.get("vram_mib") or 0)
++    if not need or _gpu_lock is None or b.get("swap_model") in _swap_running(b):
++        return False
++    v = _gpu_lock.vram()
++    return bool(v) and v["free_mib"] < need
++
++
++def _free_ollama_only(need_mib: int, s: dict) -> dict:
++    """Ollama の頭だけをおろす（llama-swap の頭の入れ替えは llama-swap に任せる）。"""
++    s2 = dict(s, llama_swap_url="http://127.0.0.1:9")     # llama-swap 側は一覧に出さない
++    return _gpu_lock.free_vram(need_mib, s2)
++
++
++def _via_llama_swap(name: str, b: dict, url: str, body: dict, timeout) -> _Resp:
++    p = _payload(b, url, body)
++    p["model"] = b.get("swap_model") or name
++    r = requests.post(b["url"].rstrip("/") + "/v1/chat/completions", json=p, timeout=timeout or 600)
++    if r.status_code >= 400:
++        raise RuntimeError(f"llama-swap {r.status_code}: {r.text[:200]}")
++    text = _text_of(r.json())
++    if url.endswith("/api/chat"):
++        out = {"model": b["match_model"], "message": {"role": "assistant", "content": text}, "done": True}
++    else:
++        out = {"model": b["match_model"], "response": text, "done": True}
++    return _Resp(out)
++
++
++def _turn(holder: str):
++    """頭を1回呼ぶ間の順番。gpu_lock が無ければ何もしない。"""
++    if _gpu_lock is None:
++        import contextlib
++        return contextlib.nullcontext()
++    return _gpu_lock.shared(holder)
++
++
+ def post(url, json=None, timeout=None, **kw):
+-    """requests.post の差し替え口。Ollama 形式の依頼を受け、必要なら llama-server へ回す。"""
++    """requests.post の差し替え口。順番を取ってから、Ollama 形式の依頼を必要なら llama-server／llama-swap へ回す。"""
++    body = json
++    holder = body.get("model") if isinstance(body, dict) and isinstance(body.get("model"), str) else "llm"
++    if (isinstance(body, dict) and isinstance(body.get("model"), str)
++            and (str(url).endswith("/api/generate") or str(url).endswith("/api/chat"))):
++        hit = _find(body["model"])
++        if hit and hit[1].get("type") == "llama_swap":
++            name, b = hit
++            try:
++                if _needs_room(b):
++                    with _gpu_lock.exclusive(f"load:{name}", need_mib=int(b["vram_mib"]), free=_free_ollama_only):
++                        return _via_llama_swap(name, b, str(url), body, timeout)
++                with _turn(holder):
++                    return _via_llama_swap(name, b, str(url), body, timeout)
++            except Exception as e:
++                fb = b.get("fallback_to_ollama", True)
++                _log(f"[{name}] llama-swap で失敗 → {'ollama_model で頼み直す' if fb else 'そのまま失敗にする'}: "
++                     f"{type(e).__name__}: {str(e)[:200]}")
++                if not fb:
++                    raise
++                json = dict(body, model=b.get("ollama_model") or body["model"])
++            with _turn(holder):
++                return requests.post(url, json=json, timeout=timeout, **kw)
++    with _turn(holder):
++        return _post_direct(url, json, timeout, **kw)
++
++
++def _post_direct(url, json=None, timeout=None, **kw):
++    """今までの post（llama_server 型と、そのままの Ollama）。順番は post() で取ってある。"""
+     body = json
+     if (isinstance(body, dict) and isinstance(body.get("model"), str)
+             and (str(url).endswith("/api/generate") or str(url).endswith("/api/chat"))):
+@@ -363,7 +452,7 @@
+     """--name=<backends の名前> で選ぶ。書かなければ最初のもの（今まで通り銀風VL）。"""
+     want = next((a.split("=", 1)[1] for a in argv if a.startswith("--name=")), None)
+     for name, b in backends().items():
+-        if isinstance(b, dict) and b.get("type") == "llama_server" and (want is None or name == want):
++        if isinstance(b, dict) and b.get("type") in ("llama_server", "llama_swap") and (want is None or name == want):
+             return name, b
+     return None
+ 
+@@ -386,6 +475,15 @@
+         return 2
+     name, b = picked
+ 
++    if b.get("type") == "llama_swap" and cmd in ("status", "start", "stop"):
++        running = _swap_running(b)
++        print(f"設定: {name}  enabled={b.get('enabled')}  type=llama_swap  match_model={b.get('match_model')}")
++        print(f"入口: {b['url']}  頼む名前: {b.get('swap_model') or name}  vram_mib={b.get('vram_mib', '-')}")
++        print(f"llama-swap に乗っている頭: {running or 'なし（または llama-swap が答えない）'}")
++        if cmd != "status":
++            print("[INFO] llama_swap 型は、llama-server を自分で立てたり止めたりしません（llama-swap の仕事です）。")
++        return 0
++
+     if cmd == "status":
+         print(f"設定: {name}  enabled={b.get('enabled')}  match_model={b.get('match_model')}")
+         print(f"頭:   {b.get('label', '')}")

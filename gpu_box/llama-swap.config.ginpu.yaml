@@ -1,0 +1,66 @@
+# llama-swap の設定 — 試行1: 銀風だけ（2026-11-30 準備。12/1 の会議002・リレー011の後に使う）
+#
+# 対象: llama-swap v278（MIT、https://github.com/mostlygeek/llama-swap）
+# 役目: llama-server の持ち主を llama-swap 1人にする。
+#       呼ぶ側（llm_backend.py）は llama-server を立てない・止めない。llama-swap の入口に頼むだけ。
+#
+# 着手は 12/1 の会議002と昼のリレー011が終わった後。試行は1つの頭（巌か銀風）から。
+# 下の「巌」「銀風」の cmd は、今の models.json の backends に書いてある引数をそのまま写したもの。
+# cmd の中のパスは / で書く（\ は引数の読み分けで消えることがあるため。Windows は / でも開ける）。
+#
+# 起動（予定）:  F:\llama_swap\llama-swap.exe --config F:\ai_agent\server\gpu_box\llama-swap.config.yaml --listen 127.0.0.1:8090
+#   ・入口は 127.0.0.1:8090（今の 8081/8082 とぶつからない。外には開けない）
+#   ・頭の名前でたのむ:  POST http://127.0.0.1:8090/v1/chat/completions  {"model": "granite", ...}
+#   ・乗っている物:      GET  /running
+#   ・おろす:            POST /api/models/unload（全部）  POST /api/models/unload/granite（1つ）
+#   ・止めておく:        POST /api/models/pause / resume（重い道具が長い時の予備。普段は gpu_lock の順番で足りる）
+
+logLevel: info
+helpagent:
+  disable: true               # 組み込みの手伝い役は使わない
+healthCheckTimeout: 300        # 巌の読み込みに今は最大240秒見ている。少し余らせる
+startPort: 10001               # 各 llama-server の口は llama-swap が 10001 から割り振る（${PORT}）
+globalTTL: 0                   # 既定はおろさない。頭ごとに ttl を書く
+unloadTimeout: 15
+
+macros:
+  "ctx_args": "-c 8192 -np 1 --jinja -ngl 99"
+
+models:
+  # 銀風の頭 = LFM2.5-VL-3B Q8_0（画像を読む。mmproj が要る）
+  "lfm_1b":
+    name: "銀風（LFM2.5-VL-3B）"
+    cmd: |
+      F:/llama_cpp/llama-server.exe
+      -m F:/vl_models/LFM2.5-VL-3B/LFM2.5-VL-3B-Q8_0.gguf
+      --mmproj F:/vl_models/LFM2.5-VL-3B/mmproj-LFM2.5-VL-3B-Q8_0.gguf
+      --host 127.0.0.1 --port ${PORT}
+      ${ctx_args}
+    ttl: 600
+    aliases:
+      - "hf.co/LiquidAI/LFM2.5-1.2B-JP-GGUF:Q8_0"
+
+  # 星月の頭（予定）= PrismML 版のバイナリで動かす物。まだ置いていないので書くだけ
+  # "hoshizuki":
+  #   name: "星月"
+  #   cmd: |
+  #     F:/prismml/bin/llama-server.exe
+  #     -m <モデルのパス>
+  #     --host 127.0.0.1 --port ${PORT}
+  #     ${ctx_args}
+  #   ttl: 600
+
+# 1枚の GPU なので、llama-server の頭は1度に1つ（swap: true）。
+# 別の頭が呼ばれたら、今の頭をおろしてから立てる。
+routing:
+  router:
+    use: group
+    settings:
+      groups:
+        "gpu0":
+          swap: true
+          exclusive: true
+          members:
+            - "lfm_1b"
+# 将来、小さい頭どうしを同時に乗せたくなったら、use: capacity にして
+# 頭ごとに capacities: { gpu0: <MiB> } を書く（実測の値を入れてから）。

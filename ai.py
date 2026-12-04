@@ -1,4 +1,8 @@
 import requests
+try:                                    # モデル呼び出しの入口（銀風のVL化 2026-11-25）。無くても従来どおり動く
+    from llm_backend import post as _llm_post
+except Exception:
+    _llm_post = requests.post
 import json
 import re
 import os
@@ -55,11 +59,18 @@ KEEP_ALIVE = _config["keep_alive"]
 
 
 def save_model_config():
-    config = {
-        "models": MODEL_MAP,
-        "default_model": DEFAULT_MODEL,
-        "keep_alive": KEEP_ALIVE,
-    }
+    # models.json には "backends"（銀風のVL化などの振り分け設定）も入っているので、ほかのキーは消さずに残す
+    config = {}
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            config = json.load(f)
+        if not isinstance(config, dict):
+            config = {}
+    except Exception:
+        config = {}
+    config["models"] = MODEL_MAP
+    config["default_model"] = DEFAULT_MODEL
+    config["keep_alive"] = KEEP_ALIVE
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(config, f, ensure_ascii=False, indent=2)
 
@@ -202,7 +213,7 @@ def ask_ai(prompt, model=None, image_base64=None):
 
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            res = requests.post(
+            res = _llm_post(
                 "http://localhost:11434/api/chat",
                 json={
                     "model": model_name,
