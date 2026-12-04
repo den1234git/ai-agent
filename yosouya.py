@@ -438,6 +438,8 @@ def run(question: str, members: list | None = None, deadline: str = "") -> dict:
     if not question:
         return {"ok": False, "error": "問いが空です"}
     members = members or DEFAULT_MEMBERS
+    if not deadline:
+        print("[yosouya] 注意: 締切(deadline)なし。この問いは採点されません（YYYY-MM-DD を付けると採点対象になる）")
 
     # ── 1. 調べ物リスト生成（LLMがクエリを出す） ────────────────
     print(f"[yosouya] 調べ物リストを生成中: 「{question}」")
@@ -502,6 +504,8 @@ def run(question: str, members: list | None = None, deadline: str = "") -> dict:
         "at": datetime.datetime.now().isoformat(timespec="seconds"),
         "question": question,
         "deadline": deadline or "",
+        # 締切が無い問いは答え合わせができない（採点されず、精度の改善に使えない）
+        "scorable": bool(deadline),
         "materials_available": materials_available,
         "research_queries": research_queries,          # LLMが生成した調べ物リスト
         "search_queries": materials.get("queries", []),

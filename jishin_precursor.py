@@ -21,6 +21,12 @@ import concurrent.futures
 from pathlib import Path
 
 import requests
+try:                                    # モデル呼び出しの入口（銀風のVL化 2026-11-25）。無くても従来どおり動く
+    from llm_backend import post as _llm_post
+except Exception:
+    _llm_post = requests.post
+
+import yosou_calib
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
 
@@ -53,29 +59,49 @@ REGIONS = {
     "沖縄":     {"lat": (24.0, 28.0), "lon": (122.0, 130.0)},
 }
 
+# 2026-11-12: 同じモデル・同じプロンプトだと全員ほぼ同じ数字になるので、モデルと「見方」をばらした。
+# deepseek-r1:32b は 10回中10回 回答が取れていなかったので外した（戻すなら model を書き換えるだけ）。
+# モデルが呼べなかったときは FALLBACK_MODEL で1回だけやり直す。
 DEFAULT_MEMBERS = [
-    {"kote": "[震]巌",   "model": "deepseek-r1:32b"},
-    {"kote": "[震]理明", "model": "gemma3:4b"},
-    {"kote": "[震]否問", "model": "gemma3:4b"},
-    {"kote": "[震]夕凪", "model": "gemma3:4b"},
-    {"kote": "[震]神楽", "model": "gemma3:4b"},
-    {"kote": "[震]銀風", "model": "gemma3:4b"},
+    {"kote": "[震]巌",   "model": "llama3.1:8b", "temp": 0.2,
+     "lens": "統計屋。M5以上はめったに起きない前提から出発し、材料が強いときだけ上げる。"},
+    {"kote": "[震]理明", "model": "gemma3:4b", "temp": 0.3,
+     "lens": "活動量が通常の何倍かを最も重く見る。"},
+    {"kote": "[震]否問", "model": "hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:latest", "temp": 0.4,
+     "lens": "疑い役。活動が多くても本震につながらない例の方が多いと考え、根拠が弱ければ低く出す。"},
+    {"kote": "[震]夕凪", "model": "sougoshitsumon:latest", "temp": 0.5,
+     "lens": "M3以上・M4以上がまとまって出ている地域だけを重く見る。小さい地震の数は軽く見る。"},
+    {"kote": "[震]神楽", "model": "qwen2.5:3b", "temp": 0.4,
+     "lens": "電磁気・宇宙天気の乱れを重く見る。乱れが無ければ全地域を低めにする。"},
+    {"kote": "[震]銀風", "model": "llama3.2:3b", "temp": 0.6,
+     "lens": "地域ごとの差をはっきり付ける役。全地域に同じ数字を並べない。"},
 ]
+
+FALLBACK_MODEL = "gemma3:4b"
+
+# 式の村人（AIが式に勝てているかを台帳で比べるための比較相手）
+FORMULA_BASE = "[式]基準率"   # 過去の発生率だけで出す
+FORMULA_ACT  = "[式]活動比"   # 基準率 × 活動量の倍率
+FORMULA_KOTES = (FORMULA_BASE, FORMULA_ACT)
+
+# 基準率の出発点。「1地域・24時間でM5以上が起きる割合」を約3%と置いた粗い仮の値。
+# 採点済みの実績が貯まるほど実績側に寄るので、ここは最初の足場でしかない。
+PRIOR_RATE = 0.03
+PRIOR_N    = 30   # 上の仮の値を「30地域日ぶんの実績」と同じ重さで扱う
 
 _SYSTEM_PRECURSOR = """\
 あなたは地震の専門家です。与えられた地域別の地震活動データを分析し、
 今後24時間以内にその地域でM5以上の地震が発生する確率を推定してください。
 
-以下の形式のみで回答してください（余計な説明不要）:
+以下の形式のみで回答してください（余計な説明不要）。9地域すべてについて1行ずつ:
 
 地域名: XX%
 
-根拠にしてよい情報:
+考え方:
+- 1つの地域で24時間以内にM5以上が起きるのは、普段はまれな出来事である
 - 通常より地震活動が活発な地域は確率が上がる（前震の可能性）
 - M3以上が短時間に複数発生している地域は注意
-- 活動量が通常の3倍以上なら有意な増加とみなす
-- ただし日本全体でM5以上が24h内に起きる確率は通常約30〜40%
-- 活動が静穏な地域は確率を低め（5〜15%）に設定する
+- 数字は自分で決めること。切りのいい数字を並べるだけにしない
 """
 
 
@@ -610,6 +636,133 @@ def compute_anomaly(activity: dict[str, dict], baseline: dict[str, dict]) -> dic
     return result
 
 
+# ── 成績・式の村人 ─────────────────────────────────────────────
+
+def _read_resolved_unique() -> list[dict]:
+    """採点済みエントリを日付順に返す。同じ日付が複数あれば最後の1件だけ使う（二重記録対策）。"""
+    path = Path(LEDGER_PATH)
+    if not path.exists():
+        return []
+    by_date: dict[str, dict] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(e.get("resolved"), dict) and e.get("date"):
+            by_date[e["date"]] = e
+    return [by_date[d] for d in sorted(by_date)]
+
+
+def _entry_outcomes(e: dict) -> dict[str, int]:
+    out = {}
+    for region in REGIONS:
+        rv = e["resolved"].get(region)
+        if isinstance(rv, dict) and rv.get("hit") is not None:
+            out[region] = 1 if rv["hit"] else 0
+    return out
+
+
+def _base_rates(past: list[dict]) -> dict[str, float]:
+    """
+    過去の採点済みエントリから地域別の基準率（0〜1）を出す。
+    全地域まとめた発生率を PRIOR_RATE でならし、地域別はそこへ寄せる。
+    """
+    tot_n = tot_h = 0
+    reg_n = {r: 0 for r in REGIONS}
+    reg_h = {r: 0 for r in REGIONS}
+    for e in past:
+        for region, o in _entry_outcomes(e).items():
+            tot_n += 1
+            tot_h += o
+            reg_n[region] += 1
+            reg_h[region] += o
+    pooled = (tot_h + PRIOR_RATE * PRIOR_N) / (tot_n + PRIOR_N)
+    return {r: (reg_h[r] + pooled * 10) / (reg_n[r] + 10) for r in REGIONS}
+
+
+def _formula_probs(base: dict[str, float], activity: dict[str, dict]) -> dict[str, dict]:
+    """式の村人2人ぶんの確率（%）。activity は地域別の anomaly_ratio を含む dict。"""
+    p_base = {r: round(base[r] * 100, 1) for r in REGIONS}
+    p_act = {}
+    for r in REGIONS:
+        ratio = (activity.get(r) or {}).get("anomaly_ratio", 1.0) or 1.0
+        ratio = min(5.0, max(0.5, float(ratio)))
+        p_act[r] = round(min(0.5, base[r] * ratio) * 100, 1)
+    return {FORMULA_BASE: p_base, FORMULA_ACT: p_act}
+
+
+def _entry_member_probs(e: dict, model_of: dict[str, str], past: list[dict]) -> dict[str, dict]:
+    """
+    1エントリ分の {kote: {地域: 確率%}}。
+    - いまの村人と同じモデルで答えた記録だけ拾う（モデルを替えたら成績は取り直し）
+    - 式の村人は、記録があればそれを、無ければ「その時点までの実績」から復元する
+    """
+    out: dict[str, dict] = {}
+    for mr in e.get("member_results", []):
+        kt = mr.get("kote")
+        if not (mr.get("ok") and mr.get("probs")):
+            continue
+        if kt in FORMULA_KOTES:
+            out[kt] = mr["probs"]
+        elif kt in model_of and mr.get("model") == model_of[kt]:
+            out[kt] = mr["probs"]
+    if not all(k in out for k in FORMULA_KOTES):
+        for kt, probs in _formula_probs(_base_rates(past), e.get("activity_48h") or {}).items():
+            out.setdefault(kt, probs)
+    return out
+
+
+def _history(members: list[dict]) -> dict:
+    """
+    台帳から成績・重み・癖の補正量・現在の基準率をまとめて出す。
+    """
+    model_of = {m["kote"]: m.get("model", "") for m in members}
+    kotes = list(model_of) + list(FORMULA_KOTES)
+    resolved = _read_resolved_unique()
+
+    samples = []
+    per_entry = []
+    for i, e in enumerate(resolved):
+        outcomes = _entry_outcomes(e)
+        mp = _entry_member_probs(e, model_of, resolved[:i])
+        per_entry.append((mp, outcomes))
+        for kt, probs in mp.items():
+            for region, o in outcomes.items():
+                if region in probs:
+                    samples.append((kt, min(100.0, max(0.0, probs[region])) / 100.0, o))
+
+    table = yosou_calib.member_table(samples)
+    weights = yosou_calib.skill_weights(table, kotes)
+
+    # 癖の補正: いまの重みで過去の集計値を作り直し、実際の発生率とのずれを測る（全地域まとめて1つ）
+    pairs = []
+    for mp, outcomes in per_entry:
+        for region, o in outcomes.items():
+            vals = {kt: min(100.0, max(0.0, probs[region])) / 100.0
+                    for kt, probs in mp.items() if region in probs}
+            agg = yosou_calib.weighted_mean(vals, weights)
+            if agg is not None:
+                pairs.append((agg, o))
+    calib = yosou_calib.fit_blend(pairs)
+
+    return {
+        "table": table, "weights": weights, "calib": calib,
+        "n_days": len(resolved), "n_samples": len(pairs),
+        "base_rates": _base_rates(resolved),
+    }
+
+
+def scoreboard(members: list[dict] | None = None) -> str:
+    """村人と式の成績表（AIが式に勝てているかを見る）。"""
+    h = _history(members or DEFAULT_MEMBERS)
+    return yosou_calib.format_scoreboard(
+        f"前震モニタリングの成績（採点済み{h['n_days']}日ぶん）", h["table"], h["weights"])
+
+
 # ── LA予測 ────────────────────────────────────────────────────
 
 def _build_prompt(anomaly: dict[str, dict],
@@ -658,22 +811,55 @@ def _build_prompt(anomaly: dict[str, dict],
     return "\n".join(lines)
 
 
-def _ask_member(member: dict, prompt: str) -> dict:
+def _generate(model: str, prompt: str, temp: float, timeout: float) -> tuple[str, str]:
+    """Ollama に1回投げる。戻り値: (応答テキスト, エラー文)。"""
+    try:
+        r = _llm_post(OLLAMA_URL, json={
+            "model": model,
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": temp, "num_predict": 300},
+        }, timeout=timeout)
+        data = r.json()
+    except Exception as e:
+        return "", str(e)
+    if data.get("error"):
+        return "", str(data["error"])
+    return (data.get("response", "") or "").strip(), ""
+
+
+try:
+    from kagura_memory import wake_block as _kagura_block   # 神楽の記録を頭に入れる(無ければ何もしない)
+except Exception:
+    def _kagura_block(kote):
+        return ""
+
+
+def _ask_member(member: dict, prompt: str, feedback: str = "") -> dict:
     kote  = member["kote"]
     model = member["model"]
-    payload = {
-        "model": model,
-        "prompt": f"{_SYSTEM_PRECURSOR}\n\n{prompt}",
-        "stream": False,
-        "options": {"temperature": 0.3, "num_predict": 300},
-    }
-    try:
-        r = requests.post(OLLAMA_URL, json=payload, timeout=300)
-        text = r.json().get("response", "")
-        probs = _parse_probs(text)
-        return {"kote": kote, "model": model, "ok": bool(probs), "probs": probs, "raw": text}
-    except Exception as e:
-        return {"kote": kote, "model": model, "ok": False, "probs": {}, "error": str(e)}
+    temp  = float(member.get("temp", 0.3))
+    lens  = member.get("lens", "")
+    lens_line = f"【あなたの見方】{lens}\n他の人の数字を写さず、自分の見方で数字を出すこと。\n\n" if lens else ""
+    fb = f"{feedback}\n\n" if feedback else ""
+    full = f"{_SYSTEM_PRECURSOR}\n\n{lens_line}{_kagura_block(kote)}{fb}{prompt}"
+
+    used = model
+    text, err = _generate(model, full, temp, 180)
+    if not text and FALLBACK_MODEL and FALLBACK_MODEL != model:
+        print(f"[precursor] {kote} {model} 応答なし（{err or '空'}）→ {FALLBACK_MODEL} でやり直し", flush=True)
+        used = FALLBACK_MODEL
+        text, err2 = _generate(FALLBACK_MODEL, full, temp, 180)
+        err = err if text else (err2 or err)
+    if not text:
+        return {"kote": kote, "model": used, "ok": False, "probs": {}, "error": err or "応答が空"}
+
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    probs = {r: min(100.0, max(0.0, v)) for r, v in _parse_probs(text).items()}
+    res = {"kote": kote, "model": used, "ok": bool(probs), "probs": probs, "raw": text}
+    if not probs:
+        res["error"] = "確率を読み取れなかった"
+    return res
 
 
 def _parse_probs(text: str) -> dict[str, float]:
@@ -689,16 +875,27 @@ def _parse_probs(text: str) -> dict[str, float]:
     return probs
 
 
-def _aggregate_probs(member_results: list[dict]) -> dict[str, float | None]:
-    region_vals: dict[str, list[float]] = {r: [] for r in REGIONS}
-    for m in member_results:
-        for region, prob in m.get("probs", {}).items():
-            if region in region_vals:
-                region_vals[region].append(prob)
-    return {
-        region: round(statistics.mean(vals), 1) if vals else None
-        for region, vals in region_vals.items()
-    }
+def _aggregate_probs(member_results: list[dict], hist: dict | None = None,
+                     calibrated: bool = True) -> dict[str, float | None]:
+    """
+    地域別に集計する。hist があれば成績で重み付けし、calibrated=True なら癖の補正もかける。
+    hist が無ければ単純平均（旧動作）。
+    """
+    weights = (hist or {}).get("weights", {})
+    calib = (hist or {}).get("calib") if calibrated else None
+    out: dict[str, float | None] = {}
+    for region in REGIONS:
+        vals = {
+            m["kote"]: min(100.0, max(0.0, m["probs"][region])) / 100.0
+            for m in member_results
+            if m.get("ok") and region in m.get("probs", {})
+        }
+        agg = yosou_calib.weighted_mean(vals, weights)
+        if agg is None:
+            out[region] = None
+        else:
+            out[region] = round(yosou_calib.apply_blend(agg, calib) * 100, 1)
+    return out
 
 
 def _calc_consensus(member_results: list[dict]) -> dict[str, dict]:
@@ -770,18 +967,24 @@ def run_precursor_monitor(members: list[dict] | None = None) -> dict:
     prompt = _build_prompt(anomaly, geo=geo_data, imf=imf_data, xray=xray_data, iono=iono_data)
     print("[precursor] LA予測開始...", flush=True)
 
-    _heavy = [m for m in members if m["model"] in {"deepseek-r1:32b", "deepseek-r1:70b"}]
-    _light = [m for m in members if m["model"] not in {"deepseek-r1:32b", "deepseek-r1:70b"}]
+    hist = _history(members)
 
+    # モデルが違うので1人ずつ聞く（並べて投げるとGPUの取り合いで時間切れになる）
     member_results = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-        futs_light = {ex.submit(_ask_member, m, prompt): m for m in _light}
-        futs_heavy = {ex.submit(_ask_member, m, prompt): m for m in _heavy}
-        for fut in concurrent.futures.as_completed({**futs_light, **futs_heavy}):
-            member_results.append(fut.result())
+    for m in members:
+        res = _ask_member(m, prompt, yosou_calib.feedback_text(m["kote"], hist["table"]))
+        member_results.append(res)
+        print(f"[precursor] {res['kote']} {'OK' if res.get('ok') else 'NG ' + str(res.get('error', ''))}", flush=True)
 
-    aggregated = _aggregate_probs(member_results)
-    consensus  = _calc_consensus(member_results)
+    # 式も村人として並べる（AIが式に勝てているかを台帳で比べるため）
+    for kt, probs in _formula_probs(hist["base_rates"], anomaly).items():
+        member_results.append({"kote": kt, "model": "formula", "formula": True, "ok": True, "probs": probs})
+
+    aggregated_raw = _aggregate_probs(member_results, hist, calibrated=False)   # 成績で重み付け
+    aggregated     = _aggregate_probs(member_results, hist, calibrated=True)    # さらに癖を補正（最終値）
+    consensus  = _calc_consensus([m for m in member_results if not m.get("formula")])
+    print(yosou_calib.format_scoreboard(
+        f"前震モニタリングの成績（採点済み{hist['n_days']}日ぶん）", hist["table"], hist["weights"]), flush=True)
 
     # 活動量サマリ（quakesリストは省いてコンパクトに）
     activity_summary = {
@@ -801,7 +1004,10 @@ def run_precursor_monitor(members: list[dict] | None = None) -> dict:
         "xray":         xray_data,
         "ionosphere":   iono_data,
         "member_results": member_results,
-        "aggregated_probs": aggregated,
+        "aggregated_probs": aggregated,      # 最終値（重み付け＋癖補正）。答え合わせはこれを使う
+        "aggregated_raw":   aggregated_raw,  # 癖補正の前
+        "weights": {m["kote"]: hist["weights"].get(m["kote"], 1.0) for m in member_results if m.get("ok")},
+        "calib":   hist["calib"],
         "consensus_scores": consensus,
         "resolved": None,
     }

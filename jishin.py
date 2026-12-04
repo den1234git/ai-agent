@@ -19,9 +19,12 @@ import math
 import time
 import datetime
 import statistics
+import pathlib
 import concurrent.futures
 
 import requests
+
+import yosou_calib
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/api/generate")
 
@@ -32,16 +35,165 @@ LEDGER_PATH = os.environ.get(
 
 JMA_LIST_URL = "https://www.jma.go.jp/bosai/quake/data/list.json"
 
+# 2026-11-12: 同じモデル・同じプロンプトだと全員同じ数字になるので、モデルと「見方」をばらした。
+# deepseek-r1:32b は 47回中47回 回答が取れていなかったので外した（戻すなら model を書き換えるだけ）。
+# モデルが呼べなかったときは FALLBACK_MODEL で1回だけやり直す。
 DEFAULT_MEMBERS = [
-    {"kote": "[震]巌",   "model": "deepseek-r1:32b"},
-    {"kote": "[震]理明", "model": "gemma3:4b"},
-    {"kote": "[震]否問", "model": "gemma3:4b"},
-    {"kote": "[震]夕凪", "model": "gemma3:4b"},
-    {"kote": "[震]神楽", "model": "gemma3:4b"},
-    {"kote": "[震]銀風", "model": "gemma3:4b"},
+    {"kote": "[震]巌",   "model": "llama3.1:8b", "temp": 0.2,
+     "lens": "統計屋。余震の回数と減り方だけを見て、機械的に見積もる。"},
+    {"kote": "[震]理明", "model": "gemma3:4b", "temp": 0.3,
+     "lens": "本震の規模と深さを重く見る。大きく浅い本震ほど余震が続くと考える。"},
+    {"kote": "[震]否問", "model": "hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:latest", "temp": 0.4,
+     "lens": "疑い役。起きない方の理由を先に探し、根拠が弱ければ低めに出す。"},
+    {"kote": "[震]夕凪", "model": "sougoshitsumon:latest", "temp": 0.5,
+     "lens": "直近数時間の余震の増減を重く見る。増えていれば上げ、止まっていれば下げる。"},
+    {"kote": "[震]神楽", "model": "qwen2.5:3b", "temp": 0.4,
+     "lens": "震源地の場所柄（沖か内陸か、普段から多い所か）を重く見る。"},
+    {"kote": "[震]銀風", "model": "llama3.2:3b", "temp": 0.6,
+     "lens": "まれな大きい余震を見落とさない役。M4以上・M5以上を丁寧に考える。"},
 ]
 
+FALLBACK_MODEL = "gemma3:4b"
+FORMULA_KOTE = "[式]大森"
+PROB_KEYS = ["M3以上", "M4以上", "M5以上"]
+_OMORI_FIELD = {"M3以上": "prob_m3_plus", "M4以上": "prob_m4_plus", "M5以上": "prob_m5_plus"}
+
 _HEAVY_MODELS = {"deepseek-r1:32b", "deepseek-r1:70b"}
+
+
+def _read_resolved(ledger_path: str) -> list[dict]:
+    """採点済み（resolved あり）の台帳エントリを返す。"""
+    path = pathlib.Path(ledger_path)
+    if not path.exists():
+        return []
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for lineno, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                e = json.loads(line)
+            except Exception:
+                print(f"[jishin] 台帳 line {lineno} skipped (parse error)")
+                continue
+            if isinstance(e.get("resolved"), dict) and isinstance(
+                    e["resolved"].get("actual_aftershocks"), dict):
+                out.append(e)
+    return out
+
+
+def _entry_outcomes(e: dict) -> dict[str, int]:
+    """実際に起きたか（1/0）。hit_m3 等は「予想が当たったか」なので使わない。"""
+    actual = e["resolved"]["actual_aftershocks"]
+    return {k: (1 if (actual.get(k) or 0) > 0 else 0) for k in PROB_KEYS}
+
+
+def _entry_member_probs(e: dict, model_of: dict[str, str]) -> dict[str, dict]:
+    """
+    1エントリ分の {kote: {キー: 確率%}}。
+    - いまの村人と同じモデルで答えた記録だけ拾う（モデルを替えたら成績は取り直し）
+    - 大森公式は omori_ref から「式の村人」として復元する
+    """
+    out: dict[str, dict] = {}
+    for mr in e.get("member_results", []):
+        kt = mr.get("kote")
+        if not (mr.get("ok") and mr.get("probs")) or mr.get("formula"):
+            continue
+        if kt in model_of and mr.get("model") == model_of[kt]:
+            out[kt] = mr["probs"]
+    ref = e.get("omori_ref") or {}
+    fp = {k: ref[f] for k, f in _OMORI_FIELD.items() if ref.get(f) is not None}
+    if fp:
+        out[FORMULA_KOTE] = fp
+    return out
+
+
+def _history(members: list[dict], ledger_path: str) -> dict:
+    """
+    台帳から成績・重み・癖の補正量をまとめて出す。
+    戻り値: {"table": 村人別成績, "weights": 重み, "calib": {キー: 癖の補正}, "n_resolved": 件数}
+    """
+    model_of = {m["kote"]: m.get("model", "") for m in members}
+    kotes = list(model_of) + [FORMULA_KOTE]
+    resolved = _read_resolved(ledger_path)
+
+    samples = []
+    per_entry = []
+    for e in resolved:
+        outcomes = _entry_outcomes(e)
+        mp = _entry_member_probs(e, model_of)
+        per_entry.append((mp, outcomes))
+        for kt, probs in mp.items():
+            for k in PROB_KEYS:
+                if k in probs:
+                    samples.append((kt, probs[k] / 100.0, outcomes[k]))
+
+    table = yosou_calib.member_table(samples)
+    weights = yosou_calib.skill_weights(table, kotes)
+
+    # 癖の補正: いまの重みで過去の集計値を作り直し、実際の発生率とのずれを測る
+    calib = {}
+    for k in PROB_KEYS:
+        pairs = []
+        for mp, outcomes in per_entry:
+            vals = {kt: probs[k] / 100.0 for kt, probs in mp.items() if k in probs}
+            agg = yosou_calib.weighted_mean(vals, weights)
+            if agg is not None:
+                pairs.append((agg, outcomes[k]))
+        calib[k] = yosou_calib.fit_blend(pairs)
+    return {"table": table, "weights": weights, "calib": calib, "n_resolved": len(resolved)}
+
+
+def scoreboard(members: list | None = None) -> str:
+    """村人と式の成績表（AIが式に勝てているかを見る）。"""
+    h = _history(members or DEFAULT_MEMBERS, LEDGER_PATH)
+    return yosou_calib.format_scoreboard(
+        f"余震予測の成績（採点済み{h['n_resolved']}件）", h["table"], h["weights"])
+
+
+def _build_precursors_text(precursors: dict) -> str:
+    """fetch_precursors() の結果をテキストに変換"""
+    lines = ["【前兆データ（参考情報）】"]
+    lines.append("前兆データは参考情報。余震は本震後の物理過程であり、前兆の有無で余震確率を大きく動かさないこと。")
+    lines.append("")
+
+    kp = precursors.get("kp", {})
+    if "error" in kp:
+        lines.append(f"地磁気Kp: 取得失敗（{str(kp['error'])[:60]}）")
+    else:
+        cur = kp.get("current")
+        lines.append(f"地磁気Kp: {cur if cur is not None else '不明'}（{kp.get('level', '不明')}）")
+
+    tec = precursors.get("tec", {})
+    if tec.get("ok"):
+        lines.append(f"電離層TEC: 取得OK（{tec.get('latest', '')}）")
+    else:
+        note = tec.get("note") or tec.get("error") or ""
+        lines.append(f"電離層TEC: 取得失敗（{str(note)[:60]}）")
+
+    bsky = precursors.get("bluesky", {})
+    if bsky.get("ok"):
+        lines.append(f"Bluesky前兆報告: {bsky.get('total', 0)}件（キーワード検索）")
+    else:
+        err = bsky.get("error") or ""
+        lines.append(f"Bluesky前兆報告: 取得失敗（{str(err)[:60]}）")
+
+    hinet = precursors.get("hinet", {})
+    if hinet.get("ok"):
+        m4plus = sum(1 for q in hinet.get("quakes", []) if (q.get("mag") or 0) >= 4.0)
+        lines.append(f"Hi-net直近: M4以上 {m4plus}件（最新{hinet.get('count', 0)}件中）")
+    else:
+        note = hinet.get("note") or hinet.get("error") or ""
+        lines.append(f"Hi-net: 取得失敗（{str(note)[:60]}）")
+
+    alerts = precursors.get("alerts", [])
+    if alerts:
+        lines.append(f"アラート: {len(alerts)}件")
+        for a in alerts[:3]:
+            lines.append(f"  - {a}")
+
+    return "\n".join(lines)
 
 _SYSTEM_JISHIN = """\
 あなたは地震の専門家です。本震情報と余震履歴を分析し、以下の形式のみで回答してください。
@@ -218,7 +370,11 @@ def omori_reference(mainshock_mag: float, hours_elapsed: float,
 
 # ── 材料テキスト生成 ─────────────────────────────────────────────
 
-def _build_jishin_summary(seq: dict) -> str:
+def _build_jishin_summary(seq: dict, with_reference: bool = False) -> str:
+    """
+    村人に渡す材料。既定では大森公式の数字を入れない。
+    （入れると全員がその数字を写すため。式は「式の村人」として別枠で集計に入れる）
+    """
     ms = seq["mainshock"]
     afs = seq["aftershocks"]
     ref = omori_reference(ms["mag"], seq["hours_analyzed"], seq["n_aftershocks"])
@@ -243,57 +399,91 @@ def _build_jishin_summary(seq: dict) -> str:
                 f"{a['hours_after']:>7.1f}h  | M{a['mag']:<4} | {a['area']}"
             )
 
-    lines += [
-        "",
-        "【大森公式による参考値（機械的推定）】",
-        f"次の24h期待余震数: {ref['expected_next24h']}回",
-        f"M3以上の余震確率（参考）: {ref['prob_m3_plus']}%",
-        f"M4以上の余震確率（参考）: {ref['prob_m4_plus']}%",
-        f"M5以上の余震確率（参考）: {ref['prob_m5_plus']}%",
-    ]
+    if with_reference:
+        lines += [
+            "",
+            "【大森公式による参考値（機械的推定）】",
+            f"次の24h期待余震数: {ref['expected_next24h']}回",
+            f"M3以上の余震確率（参考）: {ref['prob_m3_plus']}%",
+            f"M4以上の余震確率（参考）: {ref['prob_m4_plus']}%",
+            f"M5以上の余震確率（参考）: {ref['prob_m5_plus']}%",
+            "※ この参考値は機械的推定であり上限ではない。余震履歴の実績と自分の判断を優先してよい。",
+        ]
     return "\n".join(l for l in lines if l is not None)
 
 
 # ── 村人への問い合わせ ──────────────────────────────────────────
 
-def _ask_one_jishin(member: dict, summary: str, timeout: float = 90.0) -> dict:
-    kote  = member.get("kote", "?")
-    model = member.get("model", "")
-
-    prefix = "M3以上: "
-    completion_prompt = (
-        f"{_SYSTEM_JISHIN}\n\n"
-        f"{summary}\n\n"
-        f"{prefix}"
-    )
-
+def _generate(model: str, prompt: str, temp: float, timeout: float) -> tuple[str, str]:
+    """Ollama に1回投げる。戻り値: (応答テキスト, エラー文)。"""
     try:
         r = requests.post(
             OLLAMA_URL,
             json={
                 "model": model,
-                "prompt": completion_prompt,
+                "prompt": prompt,
                 "stream": False,
-                "options": {"temperature": 0.3, "num_predict": 150},
+                "options": {"temperature": temp, "num_predict": 150},
             },
             timeout=timeout,
         )
-        resp = (r.json().get("response", "") or "").strip()
-        text = prefix + resp
+        data = r.json()
     except Exception as e:
-        return {"kote": kote, "model": model, "probs": {}, "ok": False, "error": str(e)}
+        return "", str(e)
+    if data.get("error"):
+        return "", str(data["error"])
+    return (data.get("response", "") or "").strip(), ""
 
+
+try:
+    from kagura_memory import wake_block as _kagura_block   # 神楽の記録を頭に入れる(無ければ何もしない)
+except Exception:
+    def _kagura_block(kote):
+        return ""
+
+
+def _ask_one_jishin(member: dict, summary: str, timeout: float = 90.0) -> dict:
+    kote  = member.get("kote", "?")
+    model = member.get("model", "")
+    temp  = float(member.get("temp", 0.3))
+    lens  = member.get("lens", "")
+
+    prefix = "M3以上: "
+    lens_line = f"【あなたの見方】{lens}\n他の人や公式の数字を写さず、自分の見方で数字を出すこと。\n\n" if lens else ""
+    completion_prompt = (
+        f"{_SYSTEM_JISHIN}\n\n"
+        f"{lens_line}"
+        f"{_kagura_block(kote)}"
+        f"{summary}\n\n"
+        f"{prefix}"
+    )
+
+    used = model
+    resp, err = _generate(model, completion_prompt, temp, timeout)
+    if not resp and FALLBACK_MODEL and FALLBACK_MODEL != model:
+        print(f"[jishin] {kote} {model} 応答なし（{err or '空'}）→ {FALLBACK_MODEL} でやり直し")
+        used = FALLBACK_MODEL
+        resp, err2 = _generate(FALLBACK_MODEL, completion_prompt, temp, timeout)
+        err = err if resp else (err2 or err)
+    if not resp:
+        return {"kote": kote, "model": used, "probs": {}, "ok": False,
+                "error": err or "応答が空"}
+
+    text = prefix + resp
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     print(f"[jishin] {kote} raw(150)={text[:150].replace(chr(10),' ')}")
     probs, shindo = _parse_jishin_response(text)
-    return {
+    res = {
         "kote":   kote,
-        "model":  model,
+        "model":  used,
         "probs":  probs,
         "shindo": shindo,
         "raw":    text[:600],
         "ok":     bool(probs),
     }
+    if not probs:
+        res["error"] = "確率を読み取れなかった"
+    return res
 
 
 def _parse_jishin_response(text: str) -> tuple[dict, str]:
@@ -315,33 +505,49 @@ def _parse_jishin_response(text: str) -> tuple[dict, str]:
     return probs, shindo
 
 
-def _aggregate_jishin(all_results: list[dict]) -> dict:
-    """確率の平均と震度の最頻値を集計"""
-    keys = ["M3以上", "M4以上", "M5以上"]
-    probs_by_key: dict[str, list[float]] = {k: [] for k in keys}
+def _aggregate_jishin(all_results: list[dict], hist: dict | None = None) -> dict:
+    """
+    確率を集計する。
+      raw_probs : 成績で重み付けした平均（補正前）
+      avg_probs : raw_probs に癖の補正をかけた最終値（答え合わせ・表示はこれを使う）
+    hist が無ければ単純平均・補正なし（旧動作）。
+    """
+    hist = hist or {"weights": {}, "calib": {}}
+    weights = hist.get("weights", {})
+    calib = hist.get("calib", {})
     shindo_votes: dict[str, int] = {}
+
+    raw_probs: dict[str, float | None] = {}
+    avg_probs: dict[str, float | None] = {}
+    for k in PROB_KEYS:
+        vals = {
+            r["kote"]: min(100.0, max(0.0, r["probs"][k])) / 100.0
+            for r in all_results
+            if r.get("ok") and k in r.get("probs", {})
+        }
+        agg = yosou_calib.weighted_mean(vals, weights)
+        if agg is None:
+            raw_probs[k] = avg_probs[k] = None
+            continue
+        raw_probs[k] = round(agg * 100, 1)
+        avg_probs[k] = round(yosou_calib.apply_blend(agg, calib.get(k)) * 100, 1)
 
     for res in all_results:
         if not res.get("ok"):
             continue
-        for k in keys:
-            if k in res.get("probs", {}):
-                probs_by_key[k].append(res["probs"][k])
         s = res.get("shindo", "")
         if s:
             shindo_votes[s] = shindo_votes.get(s, 0) + 1
-
-    avg_probs = {
-        k: round(statistics.mean(v), 1) if v else None
-        for k, v in probs_by_key.items()
-    }
     best_shindo = max(shindo_votes, key=shindo_votes.get) if shindo_votes else None
 
     return {
         "avg_probs":    avg_probs,
+        "raw_probs":    raw_probs,
+        "weights":      {r["kote"]: weights.get(r["kote"], 1.0) for r in all_results if r.get("ok")},
+        "calib":        calib,
         "shindo":       best_shindo,
         "shindo_votes": shindo_votes,
-        "n_responded":  sum(1 for r in all_results if r.get("ok")),
+        "n_responded":  sum(1 for r in all_results if r.get("ok") and not r.get("formula")),
     }
 
 
@@ -524,39 +730,50 @@ def run(mainshock_eid: str | None = None, members: list | None = None) -> dict:
     print(f"[jishin] 大森参考: 次24h期待{ref['expected_next24h']}回 "
           f"M3+:{ref['prob_m3_plus']}% M4+:{ref['prob_m4_plus']}%")
 
-    # ── 3. 材料テキスト生成 ───────────────────────────────────
-    summary = _build_jishin_summary(seq)
+    # ── 3. 前兆データ取得（失敗しても続行） ──────────────────────
+    print("[jishin] 前兆データ取得中...")
+    try:
+        precursors = fetch_precursors()
+        precursors_text = _build_precursors_text(precursors)
+        print("[jishin] 前兆データ取得完了")
+    except Exception as e:
+        print(f"[jishin] 前兆データ取得失敗（全体）: {e}")
+        precursors_text = "【前兆データ】取得失敗（実行時エラー）"
 
-    # ── 4. 独立見積もり ───────────────────────────────────────
-    light_members = [m for m in members if m.get("model") not in _HEAVY_MODELS]
-    heavy_members = [m for m in members if m.get("model") in _HEAVY_MODELS]
+    # ── 4. 材料テキスト生成（大森公式の数字は見せない） ────────
+    base_summary = _build_jishin_summary(seq)
+    hist = _history(members, LEDGER_PATH)
+
+    def _make_member_summary(kote: str) -> str:
+        calib = yosou_calib.feedback_text(kote, hist["table"])
+        return base_summary + "\n\n" + calib + "\n\n" + precursors_text
+
+    # ── 5. 独立見積もり（モデルが違うので1人ずつ。並べて投げるとGPUの取り合いになる） ──
     all_results: list[dict] = []
-
-    if light_members:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(light_members)) as ex:
-            futs = {ex.submit(_ask_one_jishin, m, summary, 90.0): m for m in light_members}
-            for fut in concurrent.futures.as_completed(futs, timeout=120):
-                res = fut.result()
-                all_results.append(res)
-                ok_str = "OK" if res.get("ok") else "NG"
-                print(f"[jishin] {res['kote']} {ok_str}")
-
-    for m in heavy_members:
-        print(f"[jishin] 重量モデル: {m['kote']} ({m['model']})")
-        res = _ask_one_jishin(m, summary, 600.0)
+    for m in members:
+        t = 600.0 if m.get("model") in _HEAVY_MODELS else 180.0
+        res = _ask_one_jishin(m, _make_member_summary(m["kote"]), t)
         all_results.append(res)
-        ok_str = "OK" if res.get("ok") else "NG"
-        print(f"[jishin] {res['kote']} {ok_str}")
+        print(f"[jishin] {res['kote']} {'OK' if res.get('ok') else 'NG ' + str(res.get('error', ''))}")
 
-    # ── 5. 集計 ───────────────────────────────────────────────
-    agg = _aggregate_jishin(all_results)
-    print(f"\n【村の予想】")
-    for k, v in agg["avg_probs"].items():
-        print(f"  {k}: {v}%")
+    # 式も村人の1人として並べる（AIが式に勝てているかを台帳で比べるため）
+    all_results.append({
+        "kote": FORMULA_KOTE, "model": "formula:omori", "formula": True, "ok": True,
+        "probs": {k: ref[f] for k, f in _OMORI_FIELD.items()},
+        "shindo": "",
+    })
+
+    # ── 6. 集計（成績で重み付け → 癖の補正） ────────────────────
+    agg = _aggregate_jishin(all_results, hist)
+    print(f"\n【村の予想】（補正前 → 補正後）")
+    for k in PROB_KEYS:
+        print(f"  {k}: {agg['raw_probs'][k]}% → {agg['avg_probs'][k]}%")
     if agg.get("shindo"):
         print(f"  最大震度予測: 震度{agg['shindo']}")
+    print(yosou_calib.format_scoreboard(
+        f"余震予測の成績（採点済み{hist['n_resolved']}件）", hist["table"], hist["weights"]))
 
-    # ── 6. 台帳に記録 ─────────────────────────────────────────
+    # ── 7. 台帳に記録 ─────────────────────────────────────────
     entry = {
         "id":           "j_" + time.strftime("%Y%m%d%H%M%S"),
         "at":           datetime.datetime.now().isoformat(timespec="seconds"),
@@ -567,7 +784,9 @@ def run(mainshock_eid: str | None = None, members: list | None = None) -> dict:
         "member_results": [
             {"kote": r["kote"], "model": r["model"],
              "ok": r.get("ok", False), "probs": r.get("probs", {}),
-             "shindo": r.get("shindo", "")}
+             "shindo": r.get("shindo", ""),
+             **({"formula": True} if r.get("formula") else {}),
+             **({"error": r["error"]} if r.get("error") else {})}
             for r in all_results
         ],
         "aggregated":   agg,
