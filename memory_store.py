@@ -5,9 +5,12 @@ ChromaDBを使ったLAの長期記憶モジュール。
   - la_experience  : LAが生成したコード・タスク・結果・感想を蓄積
   - shobo_knowledge: 消防法・設備知識・点検基準などの業務知識を蓄積
 
-埋め込みはChromaDBのデフォルト（all-MiniLM-L6-v2）を使用。
-CPU-onlyで動作し、Ollamaとは独立している。
-初回起動時に約90MBのモデルが自動ダウンロードされる。
+埋め込みは cl-nagoya/ruri-v3-130m（512次元・日本語向け）を、このモジュールが自前で計算して渡す。
+既存のDB（5コレクションすべて）がこのモデルで作られているため、必ずこれに揃える。
+CPU-onlyで動作し、Ollamaとは独立している（VRAMは使わない）。
+文書には「検索文書: 」、検索文には「検索クエリ: 」の接頭辞を付け、ベクトルは正規化する
+（既存のベクトルがその形で保存されていることを 2026-12-04 に確認済み）。
+初回起動時に約530MBのモデルが自動ダウンロードされる。
 
 DBの保存先: D:/ai_agent/server/chroma_db/
 """
@@ -15,6 +18,8 @@ DBの保存先: D:/ai_agent/server/chroma_db/
 import os
 import json
 import time
+import hashlib
+import datetime
 import chromadb
 from chromadb.config import Settings
 
@@ -28,9 +33,44 @@ DB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chroma_db")
 N_EXPERIENCE_RESULTS = 3
 N_KNOWLEDGE_RESULTS  = 2
 
+EMBED_MODEL = "cl-nagoya/ruri-v3-130m"
+DOC_PREFIX = "検索文書: "
+QUERY_PREFIX = "検索クエリ: "
+
+_embed_model = None
+
+
+def _get_embed_model():
+    global _embed_model
+    if _embed_model is None:
+        from sentence_transformers import SentenceTransformer
+        _embed_model = SentenceTransformer(EMBED_MODEL, device="cpu")
+    return _embed_model
+
+
+def _embed(texts: list, prefix: str) -> list:
+    vecs = _get_embed_model().encode(
+        [prefix + (t or "") for t in texts],
+        normalize_embeddings=True,
+        show_progress_bar=False,
+    )
+    return [v.tolist() for v in vecs]
+
+
+def _embed_documents(texts: list) -> list:
+    """保存する文書のベクトル（接頭辞「検索文書: 」）。"""
+    return _embed(texts, DOC_PREFIX)
+
+
+def _embed_queries(texts: list) -> list:
+    """検索文のベクトル（接頭辞「検索クエリ: 」）。"""
+    return _embed(texts, QUERY_PREFIX)
+
+
 _client = None
 _exp_col = None
 _know_col = None
+_village_col = None
 
 
 def _get_client():
@@ -61,6 +101,13 @@ def _get_knowledge_col():
     if _know_col is None:
         _know_col = _get_client().get_or_create_collection("shobo_knowledge")
     return _know_col
+
+
+def _get_village_col():
+    global _village_col
+    if _village_col is None:
+        _village_col = _get_client().get_or_create_collection("village_knowledge")
+    return _village_col
 
 
 # ─────────────────────────────────────────
@@ -99,6 +146,7 @@ def save_experience(
     col.add(
         ids=[doc_id],
         documents=[document],
+        embeddings=_embed_documents([document]),
         metadatas=[metadata],
     )
     print(f"[MEMORY] 経験を保存しました: {doc_id} outcome={outcome}")
@@ -115,7 +163,7 @@ def search_experience(query: str, n: int = N_EXPERIENCE_RESULTS) -> list[dict]:
         if count == 0:
             return []
         results = col.query(
-            query_texts=[query],
+            query_embeddings=_embed_queries([query]),
             n_results=min(n, count),
         )
         items = []
@@ -163,6 +211,7 @@ def save_shobo_knowledge(
         col.upsert(
             ids=[doc_id],
             documents=[content],
+            embeddings=_embed_documents([content]),
             metadatas=[metadata],
         )
         print(f"[MEMORY] 消防知識を保存しました: {title or doc_id}")
@@ -181,7 +230,7 @@ def search_shobo_knowledge(query: str, n: int = N_KNOWLEDGE_RESULTS) -> list[dic
         if count == 0:
             return []
         results = col.query(
-            query_texts=[query],
+            query_embeddings=_embed_queries([query]),
             n_results=min(n, count),
         )
         items = []
@@ -197,6 +246,45 @@ def search_shobo_knowledge(query: str, n: int = N_KNOWLEDGE_RESULTS) -> list[dic
     except Exception as e:
         print(f"[MEMORY] 消防知識の検索に失敗しました（無視して続行）: {e}")
         return []
+
+
+# ─────────────────────────────────────────
+# village_knowledge：村の子の自由学習の保存
+# ─────────────────────────────────────────
+
+def save_village_knowledge(
+    role: str,
+    title: str,
+    summary: str,
+    source_url: str = "",
+    doc_type: str = "free_study",
+) -> str:
+    """
+    村の子が自由学習（village_study.py）で調べたことを village_knowledge コレクションに保存し、IDを返す。
+    文書は「タイトル\n要約」、メタデータは既存の記録と同じ形（title / doc_type / fetched_by / specialty / source_url / fetched_at）。
+    同じ子が同じタイトルをもう一度保存したら上書きする（同じテーマの繰り返しで増えないように）。
+    失敗したときは例外を出す（呼ぶ側 village_study.py が捕まえて「エラー」と表示する）。
+
+    2026-12-04 復元: 2026-10-23 に memory_store.py が古い版に戻ってこの関数が消え、以後の学習が保存されていなかった。
+    埋め込みは他のコレクションと同じ ruri-v3-130m（_embed_documents）。
+    """
+    col = _get_village_col()
+    doc_id = hashlib.md5(f"{role}\n{title}".encode("utf-8")).hexdigest()[:20]
+    document = f"{title}\n{summary}"
+    col.upsert(
+        ids=[doc_id],
+        documents=[document],
+        embeddings=_embed_documents([document]),
+        metadatas=[{
+            "title": (title or "")[:200],
+            "doc_type": doc_type or "free_study",
+            "fetched_by": role or "",
+            "specialty": role or "",
+            "source_url": source_url or "",
+            "fetched_at": datetime.datetime.now().isoformat(),
+        }],
+    )
+    return doc_id
 
 
 # ─────────────────────────────────────────

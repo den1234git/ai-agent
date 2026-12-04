@@ -226,7 +226,16 @@ arXivやWikipediaで調べられる「今日学びたいテーマ」を1つ選�
 
 
 # ── 会議チェック ──────────────────────────────
+# 会議待ちの上限（秒）。1回の実行全体（4人ぶん通し）で合計これだけ待ったら、以後は会議の状態を無視して学習を進める。
+# （2026-12-04: 掲示板の審査会議の状態が残って、待ち続けて1時間で打ち切られる日が続いたため）
+MEETING_WAIT_MAX = 5 * 60
+_meeting_waited = 0.0
+_meeting_wait_gave_up = False
+
+
 def _is_meeting_active() -> bool:
+    if _meeting_wait_gave_up:
+        return False
     try:
         import village_chat
         return village_chat._state.get("active", False)
@@ -236,11 +245,18 @@ def _is_meeting_active() -> bool:
 
 def _wait_for_meeting_end(role: str, topic: str, count: int, total: int):
     """会議中は待機。UIには「会議参加中」を表示。"""
+    global _meeting_waited, _meeting_wait_gave_up
     _write_status(role, topic, count, total, state="meeting")
     print(f"\n[STUDY] 会議が始まりました。{role} は一時中断して参加します...")
     while _is_meeting_active():
+        if _meeting_waited >= MEETING_WAIT_MAX:
+            _meeting_wait_gave_up = True
+            print(f"[STUDY] 会議の待ちが上限（{MEETING_WAIT_MAX // 60}分）に達しました。会議の状態を無視して学習を進めます。")
+            break
         time.sleep(5)
-    print(f"[STUDY] 会議終了。学習を再開します。")
+        _meeting_waited += 5
+    else:
+        print(f"[STUDY] 会議終了。学習を再開します。")
     _write_status(role, topic, count, total, state="studying")
 
 
