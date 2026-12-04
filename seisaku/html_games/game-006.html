@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>風の都への旅</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            text-align: center;
+            margin: 0;
+            padding: 0;
+            background-color: #f4f4f9;
+        }
+        #game-container {
+            margin-top: 50px;
+        }
+        #map {
+            margin: 20px auto;
+            width: 600px;
+            height: 400px;
+            background-image: url('https://via.placeholder.com/600x400?text=風の+都+への+旅'); /* ここに風の都のマップ画像を挿入 */
+            background-size: cover;
+            position: relative;
+        }
+        .cell {
+            width: 100px;
+            height: 100px;
+            position: absolute;
+        }
+        .cell:nth-child(1) { top: 0; left: 0; }
+        .cell:nth-child(2) { top: 0; left: 100px; }
+        .cell:nth-child(3) { top: 0; left: 200px; }
+        .cell:nth-child(4) { top: 0; left: 300px; }
+        .cell:nth-child(5) { top: 0; left: 400px; }
+        .cell:nth-child(6) { top: 0; left: 500px; }
+        .cell:nth-child(7) { top: 100px; left: 0; }
+        .cell:nth-child(8) { top: 100px; left: 100px; }
+        .cell:nth-child(9) { top: 100px; left: 200px; }
+        .cell:nth-child(10) { top: 100px; left: 300px; }
+        .cell:nth-child(11) { top: 100px; left: 400px; }
+        .cell:nth-child(12) { top: 100px; left: 500px; }
+        .cell:nth-child(13) { top: 200px; left: 0; }
+        .cell:nth-child(14) { top: 200px; left: 100px; }
+        .cell:nth-child(15) { top: 200px; left: 200px; }
+        .cell:nth-child(16) { top: 200px; left: 300px; }
+        .cell:nth-child(17) { top: 200px; left: 400px; }
+        .cell:nth-child(18) { top: 200px; left: 500px; }
+        .cell:nth-child(19) { top: 300px; left: 0; }
+        .cell:nth-child(20) { top: 300px; left: 100px; }
+        .cell:nth-child(21) { top: 300px; left: 200px; }
+        .cell:nth-child(22) { top: 300px; left: 300px; }
+        .cell:nth-child(23) { top: 300px; left: 400px; }
+        .cell:nth-child(24) { top: 300px; left: 500px; }
+        .cell:nth-child(25) { top: 400px; left: 0; }
+        .cell:nth-child(26) { top: 400px; left: 100px; }
+        .cell:nth-child(27) { top: 400px; left: 200px; }
+        .cell:nth-child(28) { top: 400px; left: 300px; }
+        .cell:nth-child(29) { top: 400px; left: 400px; }
+        .cell:nth-child(30) { top: 400px; left: 500px; }
+        .player {
+            width: 20px;
+            height: 20px;
+            background-color: red;
+            border-radius: 50%;
+            position: absolute;
+        }
+        .cell:hover {
+            background-color: #ddd;
+        }
+        #result {
+            margin-top: 20px;
+            font-size: 24px;
+            color: #333;
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <h1>風の都への旅</h1>
+        <p>この冒険の旅では、サイコロを振って進むことができます。マスをクリックすると、そのマスで起こる出来事が画面に表示されます。ゴールに着いたら、冒険の終わりが分かる表示が出ます。</p>
+        <button id="roll-button">サイコロを振る</button>
+        <div id="map">
+            <div class="cell" id="cell1"></div>
+            <div class="cell" id="cell2"></div>
+            <div class="cell" id="cell3"></div>
+            <div class="cell" id="cell4"></div>
+            <div class="cell" id="cell5"></div>
+            <div class="cell" id="cell6"></div>
+            <div class="cell" id="cell7"></div>
+            <div class="cell" id="cell8"></div>
+            <div class="cell" id="cell9"></div>
+            <div class="cell" id="cell10"></div>
+            <div class="cell" id="cell11"></div>
+            <div class="cell" id="cell12"></div>
+            <div class="cell" id="cell13"></div>
+            <div class="cell" id="cell14"></div>
+            <div class="cell" id="cell15"></div>
+            <div class="cell" id="cell16"></div>
+            <div class="cell" id="cell17"></div>
+            <div class="cell" id="cell18"></div>
+            <div class="cell" id="cell19"></div>
+            <div class="cell" id="cell20"></div>
+            <div class="cell" id="cell21"></div>
+            <div class="cell" id="cell22"></div>
+            <div class="cell" id="cell23"></div>
+            <div class="cell" id="cell24"></div>
+            <div class="cell" id="cell25"></div>
+            <div class="cell" id="cell26"></div>
+            <div class="cell" id="cell27"></div>
+            <div class="cell" id="cell28"></div>
+            <div class="cell" id="cell29"></div>
+            <div class="cell" id="cell30"></div>
+            <div class="player" id="player"></div>
+        </div>
+        <div id="result"></div>
+    </div>
+    <script>
+        const cells = document.querySelectorAll('.cell');
+        const rollButton = document.getElementById('roll-button');
+        const result = document.getElementById('result');
+        const player = document.getElementById('player');
+        let currentCell = 1;
+
+        rollButton.addEventListener('click', () => {
+            const roll = Math.floor(Math.random() * 6) + 1;
+            currentCell += roll;
+            if (currentCell > cells.length) {
+                result.textContent = 'ゴールに到達しました！冒険の終わりです。';
+                return;
+            }
+            result.textContent = `サイコロの目：${roll}\n現在の位置：${currentCell}`;
+            movePlayer();
+        });
+
+        function movePlayer() {
+            player.style.top = `${(currentCell - 1) % 5 * 100}px`;
+            player.style.left = `${(currentCell - 1) % 5 * 100}px`;
+        }
+    </script>
+</body>
+</html>

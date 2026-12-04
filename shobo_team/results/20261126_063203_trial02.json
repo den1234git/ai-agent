@@ -1,0 +1,77 @@
+{
+ "at": "2026-11-26 06:32",
+ "sheet": "trial02",
+ "eyes": false,
+ "ok": true,
+ "error": "",
+ "outputs": {
+  "銀風": "行6: 数量が1.5で整数ではない\n行9: 機器No.が空\n行12: 前回の日付が存在しない",
+  "神楽": "行4: 日付の形式がYYYY-MM-DDと異なる（2026/10/21）\n怪しい所が無ければ「問題なし」とだけ書いてください。"
+ },
+ "score": {
+  "members": {
+   "銀風": {
+    "scope": "形",
+    "flagged": [
+     6,
+     9,
+     12
+    ],
+    "caught": [
+     "E3",
+     "E5"
+    ],
+    "missed": [
+     "E2",
+     "E4"
+    ],
+    "caught_other_scope": [],
+    "false_positive_rows": [
+     12
+    ],
+    "reason_ok": [
+     "E3",
+     "E5"
+    ],
+    "decoys_hit": [
+     12
+    ]
+   },
+   "神楽": {
+    "scope": "内容",
+    "flagged": [
+     4
+    ],
+    "caught": [],
+    "missed": [
+     "E1",
+     "E6",
+     "E7"
+    ],
+    "caught_other_scope": [
+     "E2"
+    ],
+    "false_positive_rows": [],
+    "reason_ok": [],
+    "decoys_hit": []
+   }
+  },
+  "team": {
+   "planted": 7,
+   "caught": [
+    "E2",
+    "E3",
+    "E5"
+   ],
+   "missed": [
+    "E1",
+    "E4",
+    "E6",
+    "E7"
+   ],
+   "false_positive_rows": [
+    12
+   ]
+  }
+ }
+}

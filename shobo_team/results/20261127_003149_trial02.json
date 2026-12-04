@@ -1,0 +1,68 @@
+{
+ "at": "2026-11-27 00:31",
+ "sheet": "trial02",
+ "eyes": false,
+ "ok": true,
+ "error": "",
+ "outputs": {
+  "銀風": "行6: 数量が1.5（整数でない）",
+  "神楽": "行4: 日付の形式が YYYY/MM/DD (YYYY-MM-DD)\n怪しい所が無ければ「問題なし」"
+ },
+ "score": {
+  "members": {
+   "銀風": {
+    "scope": "形",
+    "flagged": [
+     6
+    ],
+    "caught": [
+     "E3"
+    ],
+    "missed": [
+     "E2",
+     "E4",
+     "E5"
+    ],
+    "caught_other_scope": [],
+    "false_positive_rows": [],
+    "reason_ok": [
+     "E3"
+    ],
+    "decoys_hit": []
+   },
+   "神楽": {
+    "scope": "内容",
+    "flagged": [
+     4
+    ],
+    "caught": [],
+    "missed": [
+     "E1",
+     "E6",
+     "E7"
+    ],
+    "caught_other_scope": [
+     "E2"
+    ],
+    "false_positive_rows": [],
+    "reason_ok": [],
+    "decoys_hit": []
+   }
+  },
+  "team": {
+   "planted": 7,
+   "caught": [
+    "E2",
+    "E3"
+   ],
+   "missed": [
+    "E1",
+    "E4",
+    "E5",
+    "E6",
+    "E7"
+   ],
+   "false_positive_rows": []
+  }
+ }
+}
