@@ -150,8 +150,14 @@ def update_trust() -> dict:
 def _generate(member: dict, prompt: str, prefix: str) -> str | None:
     """Ollama に続きを書かせる。prefix を頭に付けた全文を返す。失敗は None。"""
     thinks = member.get("thinks", False)
+    post = requests.post
+    if member["model"] == "deepseek-r1:32b":   # 文爺だけ llm_backend 経由（新しい頭 Bonsai へ。2026-12-10）
+        try:
+            from llm_backend import post
+        except Exception:
+            pass
     try:
-        r = requests.post(
+        r = post(
             k.OLLAMA_URL,
             json={"model": member["model"], "prompt": prompt, "stream": False,
                   "options": {"temperature": 0.3, "num_predict": 2000 if thinks else 160}},
