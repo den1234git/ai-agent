@@ -22,6 +22,10 @@ import time
 import random
 import threading
 import requests
+try:   # llm_backend 経由（llama-server の頭への振り分けと、考えを切る頭の think:false）
+    from llm_backend import post as _ollama_post
+except Exception:
+    _ollama_post = requests.post
 
 sys.stdout.reconfigure(encoding="utf-8")
 
@@ -62,7 +66,7 @@ def _call_ollama(model_key: str, system: str, messages: list, label: str = "") -
     ollama_messages = [{"role": "system", "content": system}] + messages
     for attempt in range(1, 4):
         try:
-            res = requests.post(
+            res = _ollama_post(
                 OLLAMA_URL,
                 json={
                     "model": model_name,

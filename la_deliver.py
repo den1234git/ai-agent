@@ -17,6 +17,7 @@ commit / push する。git の操作は全部このスクリプト（プログ�
   - 確認用のログ            llm_backend.log / la_deliver.log / la_logon_start.log / village_daemon.log → reports/logs/
   - 頭の割り当て設定        models.json → reports/status/models.json
   - read_sheet（日記・教訓） READ_SHEET_PATH を設定した時だけ
+  - 試験3・4の週次の解答    exam34_weekly/<日付>/ の exam34_*.jsonl と exam34_meta.json → reports/exam34/<日付>/
   - 広場の記録              plaza.jsonl のみ → reports/plaza/（フォルダ一括の PLAZA_DIR は使わない）
 
 絶対に送らないもの:
@@ -64,6 +65,7 @@ LLM_BACKEND_LOG = os.path.join(_DIR, "llm_backend.log")    # 誰がどの頭で�
 DAEMON_LOG      = os.path.join(_DIR, "village_daemon.log") # 村デーモン自身の実行記録（各ジョブの成否・二重起動の有無）
 LA_LOGON_LOG    = os.path.join(_DIR, "la_logon_start.log") # 起動セット（デーモン＋Ollama）の記録
 MODELS_JSON     = os.path.join(_DIR, "models.json")        # 頭の割り当て設定（llm_backend の行き先表）
+EXAM34_DIR      = os.path.join(_DIR, "exam34_weekly")      # 試験3・4の週次の解答（水曜23:00枠の出力）
 
 
 def now_str() -> str:
@@ -163,6 +165,16 @@ def gather() -> list:
                 if name.endswith(".md"):
                     items.append((os.path.join(shobo_dir, name),
                                   f"reports/shobo_team/{name}"))
+    # 記憶力ゲームの日課（週のまとめと、1回＝1行のスコア履歴。画面のログは送らない）
+    kioku_dir = os.path.join(_DIR, "kioku_daily")
+    if os.path.isfile(os.path.join(kioku_dir, "scores.jsonl")):
+        items.append((os.path.join(kioku_dir, "scores.jsonl"), "reports/kioku_daily/scores.jsonl"))
+    kioku_weekly = os.path.join(kioku_dir, "weekly")
+    if os.path.isdir(kioku_weekly):
+        for name in sorted(os.listdir(kioku_weekly)):
+            if name.endswith(".md"):
+                items.append((os.path.join(kioku_weekly, name),
+                              f"reports/kioku_daily/weekly/{name}"))
     # read_sheet（設定時のみ。ファイルでもフォルダでも可）
     if READ_SHEET_PATH and os.path.isfile(READ_SHEET_PATH):
         items.append((READ_SHEET_PATH,
@@ -186,6 +198,16 @@ def gather() -> list:
     # 宝探しの状態（回・ペア・引き継ぎの成否の記録）
     if os.path.isfile(TREASURE_ROTATION):
         items.append((TREASURE_ROTATION, "reports/treasure/treasure_rotation.json"))
+    # 試験3・4の週次の解答（exam34_weekly/<日付>/ の exam34_*.jsonl と exam34_meta.json。_test は送らない）
+    if os.path.isdir(EXAM34_DIR):
+        for day in sorted(os.listdir(EXAM34_DIR)):
+            sub = os.path.join(EXAM34_DIR, day)
+            if not os.path.isdir(sub):
+                continue
+            for name in sorted(os.listdir(sub)):
+                if name.startswith("exam34_") and (name.endswith(".jsonl") or name == "exam34_meta.json"):
+                    items.append((os.path.join(sub, name),
+                                  f"reports/exam34/{day}/{name}"))
     # 広場の記録（plaza.jsonl だけを名指しで送る。フォルダ直下の他のファイルは送らない）
     if os.path.isfile(PLAZA_JSONL):
         items.append((PLAZA_JSONL, "reports/plaza/plaza.jsonl"))

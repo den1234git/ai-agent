@@ -81,7 +81,7 @@ SCHEDULE = [
     {"hour":  3, "minute": 20, "script": r"F:\kagura\kagura_nightly.py", "abs": True, "args": ["qwen25-coder-14b"],
      "key": "kagura_nightly_rensen", "timeout": 3600},   # 錬閃の観察日記(qwen2.5-coder:14b)
     {"hour":  3, "minute": 40, "script": r"F:\kagura\kagura_nightly.py", "abs": True, "args": ["deepseek-r1-32b"],
-     "key": "kagura_nightly_bunji", "timeout": 3600},   # 文爺の観察日記(deepseek-r1:32b)
+     "key": "kagura_nightly_bunji", "timeout": 6000},   # 文爺の観察日記(deepseek-r1:32b)。終わるまで待つ（12/9）。侵食は overrun.log に残る
     # 自由メモ：残りの11体（2026-12-02 に14体一斉配布）。同じ時刻に並べて、直列の行列で小さい順→文爺の順に走る。
     # 神楽・理明・愛慧は 03:00〜03:10 の枠のまま。文爺（32B）は 1 回に数分〜十数分かかるので timeout を長く取る。
     {"hour":  3, "minute": 50, "script": "free_memo.py", "args": ["turn", "星月"], "key": "free_memo_hoshizuki",
@@ -130,6 +130,11 @@ SCHEDULE = [
     {"hour": 19, "minute": 30, "script": YOSOUYA_JOBS, "args": ["keiba_resolve"],     "key": "keiba_resolve2"},
     {"hour": 21, "minute":  0, "script": "board_news_cycle.py", "key": "news"},
     {"hour": 22, "minute":  0, "script": YOSOUYA_JOBS, "args": ["jishin_resolve"],    "key": "jishin_resolve"},
+    # 記憶力ゲームの日課（2026-12-11、上様の判断）：制作チーム3人は毎日、ほかの子は月〜土に1〜2人ずつ、日曜は14人全員。
+    # 夜の予定（03:50 自由メモ・04:00 競馬予想）を遅らせないよう、昼の空き（会議 12:10 と制作 15:00 の間）に置く。
+    # 平日は20〜40分、日曜は全員なので長い（制作 15:00 が後ろで待つことがある）。日曜は最後に週のまとめを書く。
+    {"hour": 13, "minute": 30, "script": "kioku_daily.py", "args": ["daily"], "key": "kioku_daily",
+     "timeout": 4 * 3600},
     {"hour": 15, "minute": 0, "script": "seisaku_auto.py", "key": "seisaku_auto", "timeout": 3600},
     # 宝探し（理明＝案内役／翠風＝探索者）＋広場の立ち寄り。初回の試運転は1周分だけ（2周目は記録を見てから）。
     # 番でなければ空振りするだけ（LLMも呼ばない）。手番は treasure_game.py が持つ。
@@ -279,6 +284,15 @@ def main():
             if waiting:
                 logging.info(f"QUEUE {job['key']}（先に {waiting} 本あり）")
             q.put(job)
+
+        # 持ち主のいない頭（llama-server）の見回り（2026-12-10）。起こした処理が後始末をせずに終わると、
+        # 頭がグラボとメモリに居座ってパソコンが落ちかけたため。5分使われていなければ止める。失敗しても予定には響かせない。
+        try:
+            import llm_backend
+            for name in llm_backend.patrol_orphans():
+                logging.info(_safe(f"見回り: 持ち主のいない頭を止めた（{name}）"))
+        except Exception as e:
+            logging.warning(_safe(f"見回りでエラー（続ける）: {e}"))
 
         time.sleep(30)  # 30秒ごとに時刻チェック
 

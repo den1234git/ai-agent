@@ -70,7 +70,7 @@ RESIDENTS = [
     {"id": "gemma3",         "name": "磐礎", "model": "gemma3:4b",           "tier": "対象",   "enabled": True, "keeper": "否問"},
     {"id": "lfm_jp",         "name": "青空", "model": "qwen2.5-coder:3b",    "tier": "対象",   "enabled": True, "keeper": "錬閃"},
     {"id": "router",         "name": "翠風", "model": "qwen2.5:3b",          "tier": "対象",   "enabled": True, "keeper": "理明"},
-    {"id": "llama3_2",       "name": "蒼電", "model": "llama3.2:3b",         "tier": "対象",   "enabled": True, "keeper": "愛慧"},
+    {"id": "llama3_2",       "name": "蒼電", "model": "nanbeige/Nanbeige4.3-3B:q6_k", "tier": "対象",   "enabled": True, "keeper": "愛慧"},
     {"id": "lfm_1b",         "name": "銀風", "model": "hf.co/LiquidAI/LFM2.5-1.2B-JP-GGUF:Q8_0", "tier": "対象", "enabled": True, "keeper": "神楽"},
 ]
 _ALIASES = {"kagura": "swallow", "qwen25-coder-14b": "qwen_coder_14b", "deepseek-r1-32b": "deepseek"}   # agents.json の id

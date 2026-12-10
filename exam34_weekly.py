@@ -50,7 +50,7 @@ OLLAMA = "http://127.0.0.1:11434/api/generate"
 
 # 村の名簿（kansou_relay の名簿と同じ。小さい順、文爺は最後）。巌・銀風の名前は models.json の backends で llama-server に回る。
 ROSTER = [
-    ("蒼電", "llama3.2:3b"),
+    ("蒼電", "nanbeige/Nanbeige4.3-3B:q6_k"),   # 2026-12-11 頭を Nanbeige4.3-3B に。戻すなら llama3.2:3b
     ("翠風", "qwen2.5:3b"),
     ("青空", "qwen2.5-coder:3b"),
     ("磐礎", "gemma3:4b"),

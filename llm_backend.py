@@ -112,6 +112,23 @@ def backends() -> dict:
     return _cfg_cache[1]
 
 
+_nothink_cache: tuple[float, list] = (0.0, [])
+
+
+def no_think_models() -> list:
+    """models.json の "ollama_no_think"：Ollama へ直通するとき think:false を付けるモデル名の一覧。
+    考えを切る設定がモデルファイルで持てない頭（Nanbeige4.3 など）用。呼ぶ側が think を指定していれば、そちらを優先。"""
+    global _nothink_cache
+    try:
+        mtime = CONFIG_PATH.stat().st_mtime
+        if mtime != _nothink_cache[0]:
+            data = _json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            _nothink_cache = (mtime, list(data.get("ollama_no_think") or []))
+    except Exception:
+        pass
+    return _nothink_cache[1]
+
+
 def _find(model: str):
     for name, b in backends().items():
         if (isinstance(b, dict) and b.get("enabled") and b.get("type") == "llama_server"
@@ -249,6 +266,8 @@ def post(url, json=None, timeout=None, **kw):
                 if not fb:
                     raise
         # llama-server 非該当 → Ollama 直通。生成結果のメタだけ記録する
+        if "think" not in body and body["model"] in no_think_models():
+            json = body = {**body, "think": False}
         t0 = time.time()
         r = requests.post(url, json=json, timeout=timeout, **kw)
         elapsed = time.time() - t0
@@ -439,6 +458,39 @@ def _idle_watch() -> None:
                         _log(f"llama-server を停止（{int(idle // 60)}分呼ばれなかったため）: {b.get('url')}")
         except Exception as e:
             _log(f"見張りでエラー（続ける）: {type(e).__name__}: {e}")
+
+
+_orphan_idle_since: dict = {}             # PIDファイルのパス → 持ち主のいないサーバーが使われていないと最初に見た時刻
+
+
+def patrol_orphans() -> list:
+    """持ち主のいない llama-server（起こした処理が後始末をせずに終わったもの・手で立てたもの）を見回る。
+    idle_stop_sec のあいだ作業していなければ止める。ずっと動いている処理（デーモン）から定期的に呼ぶ。
+    持ち主が生きているサーバーは、その持ち主の見張りに任せて触らない。止めたものの名前を返す。"""
+    stopped = []
+    for name, b in list(backends().items()):
+        if not (isinstance(b, dict) and b.get("type") == "llama_server"):
+            continue
+        key = str(_files(b)[0])
+        idle = float(b.get("idle_stop_sec", IDLE_STOP_SEC) or 0)
+        if idle <= 0 or not _health(b, 2.0):
+            _orphan_idle_since.pop(key, None)
+            continue
+        owner = _read_int(_files(b)[1])
+        if (owner and _pid_alive(owner)) or key in _i_own_server:
+            _orphan_idle_since.pop(key, None)
+            continue
+        if _busy_elsewhere(b):
+            _orphan_idle_since[key] = time.time()
+            continue
+        since = _orphan_idle_since.setdefault(key, time.time())
+        if time.time() - since >= idle:
+            with _LOCK:
+                if stop_server(b):
+                    _log(f"持ち主のいない llama-server を停止（{int(idle // 60)}分使われなかったため・見回り）: {b.get('url')}")
+                    stopped.append(name)
+            _orphan_idle_since.pop(key, None)
+    return stopped
 
 
 def _start_idle_watch() -> None:

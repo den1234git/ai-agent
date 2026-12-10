@@ -84,7 +84,7 @@ RESIDENTS = [
     {"id": "gemma3",         "name": "磐礎", "model": "gemma3:4b"},
     {"id": "lfm_jp",         "name": "青空", "model": "qwen2.5-coder:3b"},
     {"id": "router",         "name": "翠風", "model": "qwen2.5:3b"},
-    {"id": "llama3_2",       "name": "蒼電", "model": "llama3.2:3b"},
+    {"id": "llama3_2",       "name": "蒼電", "model": "nanbeige/Nanbeige4.3-3B:q6_k"},
     {"id": "lfm_1b",         "name": "銀風", "model": "hf.co/LiquidAI/LFM2.5-1.2B-JP-GGUF:Q8_0"},
 ]
 BY_NAME = {r["name"]: r for r in RESIDENTS}
