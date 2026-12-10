@@ -198,7 +198,8 @@ def village_chat(role: str, req: VillageChatRequest):
         return {"error": f"不明なロール: {role}"}
     import requests as req_lib
     post = req_lib.post
-    if role == "bunji":           # 文爺だけ llm_backend 経由（新しい頭 Bonsai へ。2026-12-10）。他の席は今まで通り
+    # 文爺（Bonsai、2026-12-10）と蒼電（Nanbeige4.3 は考えを切る think:false が要る、2026-12-11）は llm_backend 経由。他の席は今まで通り
+    if role in ("bunji", "soden"):
         try:
             from llm_backend import post
         except Exception:
