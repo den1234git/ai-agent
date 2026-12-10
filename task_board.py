@@ -52,6 +52,9 @@ TEMPLATES = {
                   "params": {}, "timeout": 1800, "ok_marker": "] ok", "min_idle_min": 15},
     "shobo_odai": {"title": "消防チーム（銀風）が、ムスビのお題を1つ解く", "script": "shobo_team.py",
                   "params": {}, "timeout": 1200, "ok_marker": "] ok", "min_idle_min": 15},
+    # 文爺の試験3・4（水曜の本回しから外した分）。1回で25分まで解き、最後の1問が10分かかっても40分で収まる。
+    "exam34_bunji": {"title": "文爺が試験3・4の残りを少し解く", "script": "exam34_weekly.py",
+                  "params": {}, "timeout": 2400, "ok_marker": "] ok", "min_idle_min": 15},
     "kansou":    {"title": "感想文リレー（教材番号を指定）", "script": "kansou_relay.py",
                   "params": {"story": "3桁の教材番号（例 004）"}, "timeout": 7200, "ok_marker": "", "min_idle_min": 60},
 }
@@ -75,6 +78,8 @@ def command_for(template: str, params: dict):
         return (t["script"], ["trial"])
     if template == "shobo_odai":
         return (t["script"], ["odai"])
+    if template == "exam34_bunji":
+        return (t["script"], ["--bunji-chunk"])
     if template == "kansou":
         s = str(p.get("story", ""))
         return (t["script"], ["--story", s]) if re.fullmatch(r"\d{3}", s) else None
@@ -112,6 +117,11 @@ def _pre_shobo_odai():
     return len(shobo_team.odai_pending()) > 0
 
 
+def _pre_exam34_bunji():
+    import exam34_weekly
+    return exam34_weekly.bunji_state()["pending"]
+
+
 def _pre_kansou():
     return _new_story() is not None
 
@@ -138,6 +148,10 @@ STANDING = [
      "cooldown_min": 30,   "max_per_day": 3, "pre": _pre_shobo_odai},
     {"id": "shobo_trial",  "title": "消防チームが点検票の確認の試運転をする", "prio": 5,  "template": "shobo",     "params": {},
      "cooldown_min": 30,   "max_per_day": 4, "pre": _pre_shobo},
+    # 文爺の試験3・4（2026-12-05 本人決定: 1回分12問・持ち時間90分・空き時間に小分け・1問10分で切る）。
+    # 直近の水曜の本回しのフォルダに残りがある間だけ出る。木曜 22:30 の配達に間に合わなければ翌晩に届く。
+    {"id": "exam34_bunji", "title": "文爺が試験3・4の残りを少し解く", "prio": 6,  "template": "exam34_bunji", "params": {},
+     "cooldown_min": 20,   "max_per_day": 6, "pre": _pre_exam34_bunji},
     {"id": "care_rimei",   "title": "理明が翠風の読みに返す",     "prio": 10, "template": "care",      "params": {"who": "理明"},
      "cooldown_min": 30,   "max_per_day": 6, "pre": _pre_care},
     {"id": "reread_suihu", "title": "翠風が先輩の返しを受けて読み直す", "prio": 11, "template": "reread", "params": {"who": "翠風"},

@@ -18,6 +18,16 @@ exam34_weekly.py — 村のモデル試験 3（書き写し）・4（読み取�
 
 使い方: python exam34_weekly.py [--runs 2] [--names 神楽 蒼電] [--force]
   --force は時刻の判定（飛ばす／02:00打ち切り）を外す（手での試運転用）。
+
+文爺だけ別回し（2026-12-05 本人決定）:
+  水曜 23:00 の本回しでは文爺を走らせない（1問5分前後かかり、45分枠で8問しか進まなかったため）。
+  代わりに空き時間の仕事（task_board の常設 exam34_bunji）が、--bunji-chunk で少しずつ解かせる。
+  ・1回分（12問）だけ。1問ごとのタイムアウトは 600 秒（10分）。
+  ・持ち時間は文爺の解答時間の合計で 90 分。超えたら中断の行を残して、その週はもうやらない。
+  ・1回の呼び出しで解くのは 25 分まで（読み込みを毎問やり直さないよう、数問まとめて解く）。
+  ・行き先は「直近の水曜」の日付のフォルダ（本回しが作ったもの）。フォルダが無ければ何もしない。
+  python exam34_weekly.py --bunji-status  で、残りの問数と使った時間を表示（何も走らせない）
+  --names 文爺 を明示すれば、本回しの形でも文爺を走らせられる（手での試運転用）。
 """
 import argparse
 import datetime
@@ -58,6 +68,11 @@ ROSTER = [
 CALL_TIMEOUT = 600
 CHILD_LIMIT_SEC = 45 * 60
 DEADLINE_HOUR = 2
+# 文爺の別回し（空き時間に少しずつ）
+BUNJI = "文爺"
+BUNJI_RUNS = 1                  # 1回分（12問）だけ
+BUNJI_BUDGET_SEC = 90 * 60      # 解答時間の合計の持ち時間
+BUNJI_CHUNK_SEC = 25 * 60       # 1回の呼び出しで解く長さ（これを過ぎたら次の問いを始めない）
 
 
 def options_for(name):
@@ -158,7 +173,8 @@ def run(args, now_fn=datetime.datetime.now, call=None, release=None):
     deadline = None if args.force else deadline_of(now)
     if call is None:
         call, release = make_caller()
-    roster = [(n, m) for n, m in ROSTER if not args.names or n in args.names]
+    # 文爺は空き時間の別回し（--bunji-chunk）。--names で名指しした時だけ本回しでも走らせる
+    roster = [(n, m) for n, m in ROSTER if (n in args.names if args.names else n != BUNJI)]
     t_all = time.time()
     print(f"{now:%H:%M} 試験3・4 開始（{len(roster)}人、各{args.runs}回、打ち切り {deadline:%m/%d %H:%M}）" if deadline
           else f"{now:%H:%M} 試験3・4 開始（{len(roster)}人、各{args.runs}回、打ち切りなし）", flush=True)
@@ -222,12 +238,134 @@ def run(args, now_fn=datetime.datetime.now, call=None, release=None):
     return meta
 
 
+def week_day(now):
+    """直近の水曜の晩の日付（本回しのフォルダ名）。水曜 06:00 より前なら前の週の水曜。"""
+    d = evening_date(now)
+    return d - datetime.timedelta(days=(d.weekday() - 2) % 7)
+
+
+def bunji_state(now=None):
+    """文爺の別回しの今の状態。pending=True なら、まだ解く問いがあって持ち時間も残っている。"""
+    now = now or datetime.datetime.now()
+    day = week_day(now).isoformat()
+    out_dir = os.path.join(OUT_ROOT, day)
+    st = {"day": day, "dir": out_dir, "exists": os.path.isdir(out_dir), "total": 0, "done": 0,
+          "used_sec": 0.0, "stopped": False, "pending": False, "todo": []}
+    if not st["exists"]:
+        return st
+    items = json.load(open(ITEMS_PATH, encoding="utf-8"))["items"]
+    keys = [(it["id"], r) for r in range(1, BUNJI_RUNS + 1) for it in items]
+    out = os.path.join(out_dir, f"exam34_{BUNJI}.jsonl")
+    have = done_keys(out)
+    if os.path.exists(out):
+        for line in open(out, encoding="utf-8-sig"):
+            if not line.strip().startswith("{"):
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            if r.get("item") == "中断" and r.get("budget"):
+                st["stopped"] = True        # この週は持ち時間を使い切った（もうやらない）
+            elif r.get("item") and r.get("item") != "中断":
+                st["used_sec"] += float(r.get("sec") or 0)
+    st["total"] = len(keys)
+    st["todo"] = [k for k in keys if k not in have]
+    st["done"] = st["total"] - len(st["todo"])
+    st["pending"] = bool(st["todo"]) and not st["stopped"]
+    return st
+
+
+def bunji_chunk(now_fn=datetime.datetime.now, call=None, release=None):
+    """文爺に、残りの問いを少しずつ解かせる（空き時間の仕事から呼ぶ）。"""
+    st = bunji_state(now_fn())
+    tag = "[exam34_bunji]"
+    if not st["exists"]:
+        print(f"{tag} ok 今週（{st['day']}）の本回しのフォルダが無いので何もしない", flush=True)
+        return st
+    if not st["pending"]:
+        print(f"{tag} ok やる問いが無い（{st['done']}/{st['total']}問、使った時間 {st['used_sec'] / 60:.0f}分"
+              f"{'、持ち時間切れ' if st['stopped'] else ''}）", flush=True)
+        return st
+    items = {it["id"]: it for it in json.load(open(ITEMS_PATH, encoding="utf-8"))["items"]}
+    model = dict(ROSTER)[BUNJI]
+    if call is None:
+        call, release = make_caller()
+    out = os.path.join(st["dir"], f"exam34_{BUNJI}.jsonl")
+    t_chunk = time.time()
+    used = st["used_sec"]
+    n_ok = n_err = 0
+    note = None
+    with open(out, "a", encoding="utf-8") as f:
+        for item_id, run_no in st["todo"]:
+            if used >= BUNJI_BUDGET_SEC:
+                note = f"文爺の持ち時間（{BUNJI_BUDGET_SEC // 60}分）を使い切った"
+                f.write(json.dumps({"who": BUNJI, "model": model, "item": "中断", "run": run_no,
+                                    "error": note, "budget": True}, ensure_ascii=False) + "\n")
+                break
+            if (n_ok + n_err) and time.time() - t_chunk > BUNJI_CHUNK_SEC:
+                break           # 今回はここまで（次の空き時間に続き）
+            it = items[item_id]
+            t0 = time.time()
+            ans, err, stripped = "", "", False
+            try:
+                raw = call(model, it["prompt"], options_for(BUNJI))
+                ans = strip_think(raw)
+                stripped = (ans != raw)
+            except Exception as e:
+                err = f"{type(e).__name__}: {str(e)[:200]}"
+            sec = round(time.time() - t0, 1)
+            used += sec
+            n_err += bool(err)
+            n_ok += not err
+            f.write(json.dumps({
+                "who": BUNJI, "model": model, "test": it["kind"], "item": it["id"], "variant": it["variant"],
+                "cond": it["cond"], "run": run_no, "tools": False,
+                "started": datetime.datetime.fromtimestamp(t0).strftime("%Y-%m-%d %H:%M:%S"),
+                "sec": sec, "answer": ans, "think_stripped": stripped, "error": err, "chunk": True,
+            }, ensure_ascii=False) + "\n")
+            f.flush()
+    try:
+        release(model)
+    except Exception as e:
+        print("  release 失敗", e, flush=True)
+    after = bunji_state(now_fn())
+    meta_path = os.path.join(st["dir"], "exam34_meta.json")
+    try:
+        meta = json.load(open(meta_path, encoding="utf-8"))
+    except Exception:
+        meta = {"day": st["day"], "children": {}}
+    chunks = (meta.get("bunji") or {}).get("chunks", [])
+    chunks.append({"at": datetime.datetime.fromtimestamp(t_chunk).strftime("%Y-%m-%d %H:%M:%S"),
+                   "sec": round(time.time() - t_chunk), "ok": n_ok, "error": n_err})
+    meta["bunji"] = {"runs": BUNJI_RUNS, "budget_min": BUNJI_BUDGET_SEC // 60, "done": after["done"],
+                     "total": after["total"], "used_sec": round(after["used_sec"]),
+                     "finished": not after["todo"], "stopped": after["stopped"], "chunks": chunks}
+    meta.setdefault("children", {})[BUNJI] = {"sec": round(after["used_sec"]), "ok": after["done"],
+                                             "error": n_err, "note": note or (None if not after["todo"] else "別回しの途中")}
+    json.dump(meta, open(meta_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print(f"{tag} ok 今回 {n_ok}問（エラー{n_err}）、{after['done']}/{after['total']}問、"
+          f"使った時間 {after['used_sec'] / 60:.0f}分{'、' + note if note else ''}", flush=True)
+    return after
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=2)
     ap.add_argument("--names", nargs="*")
     ap.add_argument("--force", action="store_true")
-    run(ap.parse_args())
+    ap.add_argument("--bunji-chunk", action="store_true", help="文爺の別回しを1回分（25分まで）進める")
+    ap.add_argument("--bunji-status", action="store_true", help="文爺の別回しの状態を表示するだけ")
+    args = ap.parse_args()
+    if args.bunji_status:
+        st = bunji_state()
+        print(json.dumps({k: v for k, v in st.items() if k != "todo"}, ensure_ascii=False),
+              "残り:", [f"{i}#{r}" for i, r in st["todo"]], flush=True)
+        return 0
+    if args.bunji_chunk:
+        bunji_chunk()
+        return 0
+    run(args)
     return 0
 
 
