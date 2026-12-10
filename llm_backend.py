@@ -62,6 +62,14 @@ DEFAULT_ARGS = ["-c", "8192", "-np", "1", "--jinja", "-ngl", "99"]
 _LOCK = threading.Lock()
 _i_own_server: set = set()               # この処理が持ち主になった llama-server（PIDファイルのパス）
 
+# しばらく呼ばれなかったら止める（2026-12-10）。LAサーバー（uvicorn）のように終わらない処理が持ち主になると、
+# 頭がグラボに居座り続けて他のモデルが載らず、パソコンごと落ちたため。行き先ごとに "idle_stop_sec" で変えられる（0 で止めない）。
+IDLE_STOP_SEC = 300
+_IDLE_CHECK_SEC = 30
+_last_used: dict = {}                    # PIDファイルのパス → 最後に使い終わった時刻
+_in_flight: dict = {}                    # PIDファイルのパス → この処理で返事待ちの数
+_idle_thread_started = False
+
 
 def _files(b: dict):
     """その行き先の (PIDファイル, 持ち主ファイル, サーバーログ)。書いていなければ銀風VLと同じ既定。"""
@@ -188,12 +196,35 @@ def _text_of(data: dict) -> str:
 
 
 def _via_llama_server(name: str, b: dict, url: str, body: dict, timeout) -> _Resp:
+    key = str(_files(b)[0])
+    with _LOCK:
+        _in_flight[key] = _in_flight.get(key, 0) + 1
+    try:
+        return _via_llama_server_inner(name, b, url, body, timeout)
+    finally:
+        with _LOCK:
+            _in_flight[key] = max(0, _in_flight.get(key, 1) - 1)
+            _last_used[key] = time.time()
+
+
+def _via_llama_server_inner(name: str, b: dict, url: str, body: dict, timeout) -> _Resp:
     ensure_server(b)
+    t0 = time.time()
+    caller_model = body.get("model", "?")
     r = requests.post(b["url"].rstrip("/") + "/v1/chat/completions", json=_payload(b, url, body),
                       timeout=timeout or 600)
+    elapsed = time.time() - t0
     if r.status_code >= 400:
+        _log(f"[REQ] model={caller_model} → llama-server({name}/{b.get('label','')}) "
+             f"status={r.status_code} elapsed={elapsed:.1f}s error={r.text[:100]}")
         raise RuntimeError(f"llama-server {r.status_code}: {r.text[:200]}")
-    text = _text_of(r.json())
+    rj = r.json()
+    text = _text_of(rj)
+    usage = rj.get("usage") or {}
+    tokens = usage.get("completion_tokens") or len(text)
+    finish = ((rj.get("choices") or [{}])[0].get("finish_reason") or "-")
+    _log(f"[REQ] model={caller_model} → llama-server({name}/{b.get('label','')}) "
+         f"status=200 tokens={tokens} finish={finish} elapsed={elapsed:.1f}s")
     if url.endswith("/api/chat"):
         out = {"model": b["match_model"], "message": {"role": "assistant", "content": text}, "done": True}
     else:
@@ -217,6 +248,21 @@ def post(url, json=None, timeout=None, **kw):
                      f"{type(e).__name__}: {str(e)[:200]}")
                 if not fb:
                     raise
+        # llama-server 非該当 → Ollama 直通。生成結果のメタだけ記録する
+        t0 = time.time()
+        r = requests.post(url, json=json, timeout=timeout, **kw)
+        elapsed = time.time() - t0
+        try:
+            caller_model = body.get("model", "?")
+            rj = r.json()
+            text = (rj.get("response") or
+                    (rj.get("message") or {}).get("content") or "")
+            tokens = len(text)
+            _log(f"[REQ] model={caller_model} → ollama "
+                 f"status={r.status_code} tokens={tokens} elapsed={elapsed:.1f}s")
+        except Exception:
+            pass
+        return r
     return requests.post(url, json=json, timeout=timeout, **kw)
 
 
@@ -343,6 +389,7 @@ def ensure_server(b: dict) -> None:
     """立っていなければ立てる。持ち主が死んだまま残っているものは、引き継いで終わりに止める。"""
     global _i_own_server, _atexit_registered
     with _LOCK:
+        _last_used[str(_files(b)[0])] = time.time()
         if _health(b):
             pid_file, owner_file, _ = _files(b)
             owner = _read_int(owner_file)
@@ -353,8 +400,52 @@ def ensure_server(b: dict) -> None:
                     atexit.register(_stop_if_owner)
                     _atexit_registered = True
                 _log("持ち主を失った llama-server を引き継いだ")
+            _start_idle_watch()
             return
         start_server(b, owner=True)
+        _start_idle_watch()
+
+
+def _busy_elsewhere(b: dict) -> bool:
+    """llama-server が今まさに誰かの返事を作っているか（別の処理からの依頼も含む）。分からなければ False。"""
+    try:
+        r = requests.get(b["url"].rstrip("/") + "/slots", timeout=3)
+        if r.status_code == 200:
+            return any(s.get("is_processing") for s in (r.json() or []) if isinstance(s, dict))
+    except Exception:
+        pass
+    return False
+
+
+def _idle_watch() -> None:
+    """持ち主になった llama-server を見張り、idle_stop_sec のあいだ使われなければ止める。次に呼ばれたらまた立てる。"""
+    while True:
+        time.sleep(_IDLE_CHECK_SEC)
+        try:
+            for name, b in list(backends().items()):
+                if not (isinstance(b, dict) and b.get("type") == "llama_server"):
+                    continue
+                key = str(_files(b)[0])
+                idle = float(b.get("idle_stop_sec", IDLE_STOP_SEC) or 0)
+                if key not in _i_own_server or idle <= 0:
+                    continue
+                if _busy_elsewhere(b):                       # 別の処理が使っている最中なら、使ったものとして数え直す
+                    _last_used[key] = time.time()
+                    continue
+                with _LOCK:
+                    if _in_flight.get(key, 0) > 0 or time.time() - _last_used.get(key, time.time()) < idle:
+                        continue
+                    if stop_server(b):
+                        _log(f"llama-server を停止（{int(idle // 60)}分呼ばれなかったため）: {b.get('url')}")
+        except Exception as e:
+            _log(f"見張りでエラー（続ける）: {type(e).__name__}: {e}")
+
+
+def _start_idle_watch() -> None:
+    global _idle_thread_started
+    if not _idle_thread_started:
+        _idle_thread_started = True
+        threading.Thread(target=_idle_watch, name="llm_backend_idle", daemon=True).start()
 
 
 # ── コマンドライン ──────────────────────────────────────────────
