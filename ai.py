@@ -175,10 +175,13 @@ def _parse_response(text: str) -> dict:
         }
 
 
-def ask_ai(prompt, model=None, image_base64=None):
+def ask_ai(prompt, model=None, image_base64=None, num_ctx=None):
     """
     image_base64: 画像をbase64エンコードした文字列（data:image/jpeg;base64,... 形式）。
     指定した場合は自動的に vision モデル（gemma4:e2b）を使用する。
+    num_ctx: Ollama に読ませる量（トークン）。省くと Ollama の既定（4096）。
+      村の会話は知識・記憶込みで 4096 を超え、蒼電・gemma3役・LFM 8B が 400 で断られていたため、
+      village_chat の発言生成から 8192 を渡す（2026-12-17）。
     """
     if model is None:
         model = DEFAULT_MODEL
@@ -225,7 +228,8 @@ def ask_ai(prompt, model=None, image_base64=None):
                         user_message
                     ],
                     "stream": False,
-                    "keep_alive": KEEP_ALIVE
+                    "keep_alive": KEEP_ALIVE,
+                    **({"options": {"num_ctx": int(num_ctx)}} if num_ctx else {}),
                 },
                 timeout=600
             )

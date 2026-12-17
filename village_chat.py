@@ -23,6 +23,9 @@ _STATE_FILE          = os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 _SHARED_MEMORY_FILE  = os.path.join(os.path.dirname(os.path.abspath(__file__)), "village_shared_memory.json")
 _INDIV_MEMORY_FILE   = os.path.join(os.path.dirname(os.path.abspath(__file__)), "village_individual_memory.json")
 _KOTE_FILE           = os.path.join(os.path.dirname(os.path.abspath(__file__)), "village_kote.json")
+# 発言生成で Ollama に読ませる量（トークン）。知識・記憶込みの文が 4096 を超え、
+# 蒼電・gemma3役・LFM 8B が 400 で断られていたため広げた（2026-12-17）。
+_TURN_NUM_CTX = 8192
 _PREDICTION_FILE     = os.path.join(os.path.dirname(os.path.abspath(__file__)), "village_prediction_log.json")
 
 MEMORY_MAX = 5        # 過去何回分の討論を記憶するか
@@ -829,6 +832,7 @@ def next_turn(_skips: int = 0) -> dict:
                 mode=mode,
             ),
             model=participant["role"],
+            num_ctx=_TURN_NUM_CTX,
         )
         message, reasoning = _extract_turn(result)
     except OllamaUnavailableError as e:
@@ -945,6 +949,7 @@ def _next_turn_for(participant: dict) -> dict:
                 member_knowledge=get_knowledge_text(participant["role"]),
             ),
             model=participant["role"],
+            num_ctx=_TURN_NUM_CTX,
         )
         message, reasoning = _extract_turn(result)
     except OllamaUnavailableError as e:
