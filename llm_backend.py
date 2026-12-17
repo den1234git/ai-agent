@@ -255,6 +255,7 @@ def post(url, json=None, timeout=None, **kw):
     if (isinstance(body, dict) and isinstance(body.get("model"), str)
             and (str(url).endswith("/api/generate") or str(url).endswith("/api/chat"))):
         hit = _find(body["model"])
+        _yield_to_other(hit[1] if hit else None)
         if hit:
             name, b = hit
             try:
@@ -423,6 +424,30 @@ def ensure_server(b: dict) -> None:
             return
         start_server(b, owner=True)
         _start_idle_watch()
+
+
+def _yield_to_other(target: dict | None) -> None:
+    """別の頭が呼ばれたら、"stop_when_other_called": true の頭を先に止めてグラボを空ける（2026-12-17）。
+    巌（9B、約6GB）がジョブの終わりまで居座ると、後から呼ばれる文爺など大きい頭の場所が足りなくなるため。
+    同じ頭が続けて呼ばれる間は止めない（立て直しの待ち時間を増やさない）。
+    止めるのは、この処理が持ち主になっているサーバーだけ。返事を作っている最中のもの・
+    別の処理が使っている最中のものは止めない。"""
+    for b in list(backends().values()):
+        if not (isinstance(b, dict) and b.get("type") == "llama_server" and b.get("stop_when_other_called")):
+            continue
+        if target is not None and target.get("match_model") == b.get("match_model"):
+            continue
+        key = str(_files(b)[0])
+        if key not in _i_own_server:
+            continue
+        with _LOCK:
+            if _in_flight.get(key, 0) > 0:
+                continue
+        if _busy_elsewhere(b):
+            continue
+        with _LOCK:
+            if stop_server(b):
+                _log(f"llama-server を停止（別の頭が呼ばれたため、グラボを空ける）: {b.get('url')}")
 
 
 def _busy_elsewhere(b: dict) -> bool:
